@@ -71,6 +71,10 @@ networkPolicy:
       - podSelector:
           matchLabels:
             app.kubernetes.io/name: example-gateway
+      # The ingress controller, so the Ingress above can reach the pod
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
   egress:
     enabled: true
     rules:

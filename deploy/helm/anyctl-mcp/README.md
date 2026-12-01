@@ -191,6 +191,45 @@ resource needs (e.g. an ExternalSecret `spec.target.template` using
 `{{ .username }}`) must be escaped so Helm leaves it alone:
 ``{{`{{ .username }}`}}``.
 
+## Upgrading from `onePasswordItem`
+
+Earlier chart versions rendered `OnePasswordItem` resources from
+`auth.onePasswordItem` and `mcp.auth.onePasswordItem`. Those keys are gone, and
+setting either one now fails the render. Simply deleting them would let Helm
+prune the old `OnePasswordItem` resources on upgrade, which can delete the
+`<fullname>-op-token` and `<fullname>-mcp-auth-token` Secrets the pod reads.
+Instead, in the same upgrade:
+
+1. Point the chart at the existing Secrets, keeping the key you used before
+   (the old default was `token`):
+
+   ```yaml
+   auth:
+     existingSecret: { name: <fullname>-op-token, key: token }
+   mcp:
+     auth:
+       existingSecret: { name: <fullname>-mcp-auth-token, key: token }
+   ```
+
+2. Keep shipping the `OnePasswordItem` resources via `extraObjects`, with the
+   same names and item paths, so nothing is pruned or recreated:
+
+   ```yaml
+   extraObjects:
+     - |
+       apiVersion: onepassword.com/v1
+       kind: OnePasswordItem
+       metadata:
+         name: {{ include "anyctl-mcp.fullname" . }}-op-token
+         labels:
+           {{- include "anyctl-mcp.labels" . | nindent 4 }}
+       spec:
+         itemPath: "<old auth.onePasswordItem.itemPath>"
+     # ...and the same for -mcp-auth-token with the old mcp.auth itemPath
+   ```
+
+Once the Secrets are managed some other way, the `extraObjects` entries can go.
+
 ## OpenTelemetry tracing
 
 `anyctl` emits one span per MCP tool call (named `<svc>_<command>`), but only
