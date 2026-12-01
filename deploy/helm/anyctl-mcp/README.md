@@ -218,6 +218,8 @@ collector as well, or the spans are silently dropped.
 
 Register the server with your MCP gateway (e.g. ContextForge, with
 `transport: STREAMABLEHTTP`) as a streamable-HTTP upstream pointing at
-`http://<release>-anyctl-mcp.<ns>.svc:9000/mcp`. When `mcp.auth.enabled` is set,
-configure the gateway with the matching bearer token (a `Authorization: Bearer
-<token>` header) so it can reach the endpoint.
+`http://<fullname>.<ns>.svc:9000/mcp` (the endpoint printed by the
+release notes; `<fullname>` is the release name, or `<release>-anyctl-mcp`
+when the release name doesn't already contain `anyctl-mcp`). When
+`mcp.auth.enabled` is set, configure the gateway with the matching bearer token
+(an `Authorization: Bearer <token>` header) so it can reach the endpoint.
