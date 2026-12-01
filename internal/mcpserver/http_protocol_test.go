@@ -21,8 +21,8 @@ import (
 // SDK, so an SDK-side rename or default change cannot make these tests pass
 // vacuously.
 const (
-	// legacyProtocol is what ContextForge negotiates with anyctl through
-	// `initialize` today.
+	// legacyProtocol is what MCP gateways such as ContextForge negotiate
+	// with anyctl through `initialize` today.
 	legacyProtocol = "2025-11-25"
 	// modernProtocol is the sessionless revision (SEP-2575). go-sdk serves it
 	// over streamable HTTP only when the handler is stateless.
@@ -251,9 +251,10 @@ func TestHTTPHandlerIsStateless(t *testing.T) {
 		}
 	})
 
-	// ContextForge keeps its upstream session across an anyctl-mcp rollout, so
-	// the first calls after a redeploy carry a session id the old stateful pod
-	// issued. A stateful handler 404s an unknown id; the stateless one ignores it.
+	// A gateway (e.g. ContextForge) keeps its upstream session across an
+	// anyctl-mcp rollout, so the first calls after a redeploy carry a session id
+	// the old stateful pod issued. A stateful handler 404s an unknown id; the
+	// stateless one ignores it.
 	t.Run("stale Mcp-Session-Id is ignored", func(t *testing.T) {
 		call := postMCP(t, ts, mcpCall{
 			method: "tools/call",

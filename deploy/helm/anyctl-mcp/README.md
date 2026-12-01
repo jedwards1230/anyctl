@@ -30,15 +30,17 @@ helm install anyctl-mcp oci://ghcr.io/jedwards1230/charts/anyctl-mcp \
 | `mcp.readOnly` | `false` | `--read-only`: expose read tools only |
 | `mcp.services` | `[]` | `--service` allowlist (empty = all) |
 | `mcp.auth.enabled` | `false` | require `Authorization: Bearer <token>` on `/mcp` (transport-layer access control) |
-| `mcp.auth.existingSecret.name` | `""` | secret holding the bearer token |
-| `mcp.auth.onePasswordItem.itemPath` | `""` | render a OnePasswordItem CRD for the bearer token instead (1Password operator) |
+| `mcp.auth.existingSecret.name` | `""` | Secret holding the bearer token (required when `mcp.auth.enabled`) |
+| `mcp.auth.existingSecret.key` | `token` | key within that Secret |
 | `mcp.allowUnauthenticated` | `false` | `--allow-unauthenticated`: explicit opt-out of the bearer-token requirement (use only when NetworkPolicy/an upstream gateway is the sole intended boundary) |
 | `config.profileYaml` | `""` | per-env binding (base_url + op:// refs) → `/config/profile.yaml` |
 | `config.configYaml` | `""` | optional `/config/config.yaml` |
-| `config.servicesYaml` | `{}` | map of service-name → **unindented** manifest YAML; each entry mounts as `/config/services/<name>.yaml`. REQUIRED for the pod to expose any tools (anyctl ships no built-in services; empty ⇒ zero tools) unless an installed catalog supplies them. Values must be unindented — the template indents them for the ConfigMap. Example: `servicesYaml: {radarr: "name: radarr\n..."}` |
-| `auth.existingSecret.name` | `""` | secret holding the op service-account token |
-| `auth.onePasswordItem.itemPath` | `""` | render a OnePasswordItem CRD instead (1Password operator) |
+| `config.servicesYaml` | `{}` | map of service-name → **unindented** manifest YAML; each entry mounts as `/config/services/<name>.yaml`. REQUIRED for the pod to expose any tools (anyctl ships no built-in services; empty ⇒ zero tools) unless an installed catalog supplies them. Values must be unindented — the template indents them for the ConfigMap. Example: `servicesYaml: {httpbin: "name: httpbin\n..."}` |
+| `auth.existingSecret.name` | `""` | Secret holding the op service-account token (omit if no `op://` refs are used) |
+| `auth.existingSecret.key` | `token` | key within that Secret |
 | `extraEnv` | `[]` | raw Kubernetes `EnvVar` entries (`name` + `value` or `valueFrom`) appended after the chart-managed env on the MCP container, e.g. `OTEL_*` for tracing (see [OpenTelemetry tracing](#opentelemetry-tracing)). Naming `auth.env` (default `OP_SERVICE_ACCOUNT_TOKEN`) or `ANYCTL_MCP_AUTH_TOKEN` is a render error |
+| `envFrom` | `[]` | extra `envFrom` sources (`configMapRef` / `secretRef`); chart-managed `env` wins on conflict |
+| `extraObjects` | `[]` | extra manifests (objects or YAML strings, rendered through `tpl`) shipped with the release, e.g. the ExternalSecret that creates the Secrets above (see [Secrets](#secrets)) |
 | `ingress.enabled` | `false` | expose via Ingress |
 | `networkPolicy.enabled` | `false` | render a NetworkPolicy selecting the MCP pod |
 | `networkPolicy.ingress.from` | `[]` | NetworkPolicyPeer entries allowed to reach the MCP port (empty = default-deny ingress) |
@@ -75,7 +77,8 @@ In any cluster that supports NetworkPolicy, enable
 `networkPolicy.enabled` and list only the peers that should reach it (e.g. an
 MCP gateway). With `networkPolicy.enabled=true` and an empty
 `networkPolicy.ingress.from`, the pod is default-deny ingress (no source may
-reach it). Example allowing a ContextForge gateway pod:
+reach it). Example allowing only your gateway's pods (substitute its real
+labels):
 
 ```yaml
 networkPolicy:
@@ -84,7 +87,7 @@ networkPolicy:
     from:
       - podSelector:
           matchLabels:
-            app.kubernetes.io/name: contextforge
+            app.kubernetes.io/name: <your-gateway>
 ```
 
 The pod also runs with `seccompProfile: RuntimeDefault` at both the pod and
@@ -147,20 +150,42 @@ mcp:
       name: anyctl-mcp-bearer   # key "token" by default
 ```
 
-…or have the 1Password operator mint it (renders a OnePasswordItem CRD named
-`<release>-anyctl-mcp-mcp-auth-token`):
+Enabling `mcp.auth.enabled` without `mcp.auth.existingSecret.name` is a hard
+render error (fail-closed) rather than a silently-unauthenticated deploy. The
+token is injected as the `ANYCTL_MCP_AUTH_TOKEN` env var — never passed on argv.
+
+## Secrets
+
+The chart never creates Secrets itself: both credentials (the op
+service-account token under `auth.*` and the bearer token under `mcp.auth.*`)
+are read from existing Kubernetes Secrets by name and key. Create them with
+whatever you already use — `kubectl create secret`, External Secrets Operator,
+Sealed Secrets, SOPS, the 1Password operator — or ship the resource that
+creates them with the release via `extraObjects`. For example, with External
+Secrets Operator:
 
 ```yaml
 mcp:
   auth:
     enabled: true
-    onePasswordItem:
-      itemPath: vaults/<vault>/items/<item>
+    existingSecret:
+      name: anyctl-mcp-bearer
+extraObjects:
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: anyctl-mcp-bearer
+    spec:
+      secretStoreRef: { kind: ClusterSecretStore, name: <your-store> }
+      target: { name: anyctl-mcp-bearer }
+      data:
+        - secretKey: token
+          remoteRef: { key: <path/to/bearer-token> }
 ```
 
-Enabling `mcp.auth.enabled` without a token source is a hard render error
-(fail-closed) rather than a silently-unauthenticated deploy. The token is
-injected as the `ANYCTL_MCP_AUTH_TOKEN` env var — never passed on argv.
+Each entry is either a manifest object or a YAML string, and both are rendered
+through `tpl`, so the string form can use the chart's helpers (e.g.
+`{{ include "anyctl-mcp.labels" . | nindent 4 }}` under `metadata.labels`).
 
 ## OpenTelemetry tracing
 
@@ -172,7 +197,7 @@ set; it also honours `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_PROTOCOL`
 ```yaml
 extraEnv:
   - name: OTEL_EXPORTER_OTLP_ENDPOINT
-    value: http://tempo.monitoring.svc:4317
+    value: http://otel-collector.observability.svc:4317
   - name: OTEL_EXPORTER_OTLP_PROTOCOL
     value: grpc
   - name: OTEL_SERVICE_NAME
@@ -189,9 +214,10 @@ error rather than a silent override. Only traces are covered; the server has no
 If you restrict egress (`networkPolicy.egress.enabled`), add a rule for the
 collector as well, or the spans are silently dropped.
 
-## Federating into ContextForge
+## Federating into an MCP gateway
 
-Register a gateway with `transport: STREAMABLEHTTP` pointing at
+Register the server with your MCP gateway (e.g. ContextForge, with
+`transport: STREAMABLEHTTP`) as a streamable-HTTP upstream pointing at
 `http://<release>-anyctl-mcp.<ns>.svc:9000/mcp`. When `mcp.auth.enabled` is set,
 configure the gateway with the matching bearer token (a `Authorization: Bearer
 <token>` header) so it can reach the endpoint.

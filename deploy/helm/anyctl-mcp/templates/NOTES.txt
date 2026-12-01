@@ -23,13 +23,12 @@ NOTE: /mcp has no app-layer auth (mcp.allowUnauthenticated=true). Consider
 networkPolicy.enabled to restrict who can reach it.
 {{- end }}
 
-{{- $secretName := include "anyctl-mcp.secretName" . }}
-{{- if not $secretName }}
+{{- if not .Values.auth.existingSecret.name }}
 
-WARNING: no op service-account token configured (auth.existingSecret.name and
-auth.onePasswordItem.itemPath are both empty). op:// secret resolution will fail
-at call time. Set one of them.
+WARNING: no op service-account token configured (auth.existingSecret.name is
+empty). op:// secret refs will fail to resolve at call time; set it if your
+profile uses any.
 {{- end }}
 
-Federate it into an MCP gateway (ContextForge) as a STREAMABLEHTTP gateway
-pointing at the endpoint above.
+Federate it into an MCP gateway (e.g. ContextForge) as a streamable-HTTP
+upstream pointing at the endpoint above.

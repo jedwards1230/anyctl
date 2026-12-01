@@ -1,0 +1,75 @@
+# Example values exercising the chart's optional template paths (bearer auth,
+# op token, services, extraEnv/envFrom, extraObjects, Ingress, NetworkPolicy).
+# Render with: helm template anyctl-mcp . -f example-values.yaml
+mcp:
+  services: [httpbin]
+  auth:
+    enabled: true
+    existingSecret:
+      name: anyctl-mcp-bearer
+
+auth:
+  existingSecret:
+    name: anyctl-op-token
+
+config:
+  profileYaml: |
+    version: 1
+    services:
+      httpbin:
+        base_url: https://httpbin.org
+  servicesYaml:
+    httpbin: |
+      name: httpbin
+      auth:
+        strategy: none
+      commands:
+        get:
+          method: GET
+          path: /get
+
+extraEnv:
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://otel-collector.observability.svc:4317
+envFrom:
+  - configMapRef:
+      name: anyctl-extra-env
+
+extraObjects:
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: anyctl-mcp-bearer
+    spec:
+      secretStoreRef: { kind: ClusterSecretStore, name: example-store }
+      target: { name: anyctl-mcp-bearer }
+      data:
+        - secretKey: token
+          remoteRef: { key: anyctl/mcp-bearer }
+  - |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: anyctl-extra-env
+      labels:
+        {{- include "anyctl-mcp.labels" . | nindent 4 }}
+    data:
+      OTEL_SERVICE_NAME: {{ include "anyctl-mcp.fullname" . }}
+
+ingress:
+  enabled: true
+  host: anyctl.example.com
+  tls: true
+
+networkPolicy:
+  enabled: true
+  ingress:
+    from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: example-gateway
+  egress:
+    enabled: true
+    rules:
+      - to:
+          - ipBlock: { cidr: 192.0.2.0/24 }

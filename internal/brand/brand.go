@@ -14,8 +14,8 @@ const (
 
 	// FederationName is the MCP server name, the ui://<name>/* resource-URI
 	// host, and the read-result StructuredContent metadata key (the wire
-	// identity of the MCP server and its result View). The ContextForge gateway
-	// registration and saved claude.ai tool allowlists key on this exact value.
+	// identity of the MCP server and its result View). MCP gateway registrations
+	// and saved client tool allowlists key on this exact value.
 	// NOTE: the matching `json:"anyctl"` struct tag in internal/mcpserver cannot
 	// reference this constant (Go struct tags must be static string literals);
 	// that tag stays a literal and carries a comment pointing here.

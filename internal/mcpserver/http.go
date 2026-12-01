@@ -51,9 +51,10 @@ func NewHTTPHandler(
 	//
 	// Stateless is required, not optional: a stateful handler rejects any call
 	// carrying a forwarded _meta io.modelcontextprotocol/protocolVersion (as
-	// ContextForge sends) with HTTP 400 / -32022, and only a stateless handler
-	// serves protocol 2026-07-28. Stateless means POST only (GET/DELETE answer
-	// 405) and no server→client requests, none of which this server uses.
+	// gateways such as ContextForge send) with HTTP 400 / -32022, and only a
+	// stateless handler serves protocol 2026-07-28. Stateless means POST only
+	// (GET/DELETE answer 405) and no server→client requests, none of which this
+	// server uses.
 	// http_protocol_test.go guards this.
 	var mcpHandler http.Handler = mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv },
