@@ -8,6 +8,9 @@ mcp:
     existingSecret:
       name: anyctl-mcp-bearer
 
+# The op service-account token Secret must already exist (e.g. created with
+# `kubectl create secret generic anyctl-op-token --from-literal=token=...`);
+# only the bearer-token Secret below is shipped via extraObjects.
 auth:
   existingSecret:
     name: anyctl-op-token
