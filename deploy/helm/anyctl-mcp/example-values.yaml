@@ -74,5 +74,29 @@ networkPolicy:
   egress:
     enabled: true
     rules:
+      # DNS to the cluster resolver
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: kube-system
+        ports:
+          - { port: 53, protocol: UDP }
+          - { port: 53, protocol: TCP }
+      # The OTLP collector set in extraEnv
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: observability
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: otel-collector
+        ports:
+          - { port: 4317, protocol: TCP }
+      # Private service hosts
       - to:
           - ipBlock: { cidr: 192.0.2.0/24 }
+      # Public HTTPS (httpbin.org, and 1Password for op:// resolution)
+      - to:
+          - ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] }
+        ports:
+          - { port: 443, protocol: TCP }

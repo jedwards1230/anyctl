@@ -186,6 +186,10 @@ extraObjects:
 Each entry is either a manifest object or a YAML string, and both are rendered
 through `tpl`, so the string form can use the chart's helpers (e.g.
 `{{ include "anyctl-mcp.labels" . | nindent 4 }}` under `metadata.labels`).
+Because every entry goes through `tpl`, a literal `{{ ... }}` that the target
+resource needs (e.g. an ExternalSecret `spec.target.template` using
+`{{ .username }}`) must be escaped so Helm leaves it alone:
+``{{`{{ .username }}`}}``.
 
 ## OpenTelemetry tracing
 
