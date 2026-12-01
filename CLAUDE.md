@@ -79,8 +79,8 @@ to stderr. It still gates nothing.
   in-place update from the GitHub release).
 - **MCP server** (`anyctl mcp`, stdio or `--http :9000` with `/mcp` + `GET /healthz`):
   the HTTP handler is **stateless** (`StreamableHTTPOptions{Stateless: true}`, POST
-  only) — required, since a stateful handler rejects ContextForge's forwarded `_meta`
-  protocolVersion with -32022 (`http_protocol_test.go` guards it). A non-loopback `--http` bind refuses to start without a bearer token
+  only) — required, since a stateful handler rejects the forwarded `_meta`
+  protocolVersion that gateways such as ContextForge send with -32022 (`http_protocol_test.go` guards it). A non-loopback `--http` bind refuses to start without a bearer token
   (`ANYCTL_MCP_AUTH_TOKEN` / `--auth-token-file`) unless `--allow-unauthenticated`;
   loopback needs none.
 
@@ -158,9 +158,9 @@ auto-detects by shape. A write-confirmation View is a later PR.
 
 > **The MCP wire strings are a pinned constant (`brand.FederationName`).** The
 > MCP server name, the result-View resource URI, and the StructuredContent
-> wrapper key all read from it; the ContextForge gateway federates under that
-> exact string. Don't change it without updating the gateway in lockstep — it's
-> self-documented at its definition in `internal/brand/brand.go`.
+> wrapper key all read from it; MCP gateways federate under that exact
+> string. Don't change it without updating any gateway registrations in
+> lockstep — it's self-documented at its definition in `internal/brand/brand.go`.
 
 ## Conventions
 

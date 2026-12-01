@@ -31,8 +31,10 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with .Values.podSecurityContext }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: anyctl-mcp
           image: {{ include "anyctl-mcp.image" . | quote }}
@@ -56,24 +58,25 @@ spec:
               containerPort: {{ .Values.service.port }}
               protocol: TCP
           env:
-            {{- $secretName := include "anyctl-mcp.secretName" . }}
-            {{- if $secretName }}
-            - name: {{ .Values.auth.env }}
+            {{- if or .Values.auth.onePasswordItem .Values.mcp.auth.onePasswordItem }}
+            {{- fail "auth.onePasswordItem and mcp.auth.onePasswordItem were removed: create the Secret yourself (or ship its manifest via extraObjects) and set auth.existingSecret / mcp.auth.existingSecret" }}
+            {{- end }}
+            {{- with .Values.auth.existingSecret.name }}
+            - name: {{ $.Values.auth.env }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ $secretName }}
-                  key: {{ include "anyctl-mcp.secretKey" . }}
+                  name: {{ . }}
+                  key: {{ $.Values.auth.existingSecret.key }}
             {{- end }}
             {{- if .Values.mcp.auth.enabled }}
-            {{- $mcpAuthSecret := include "anyctl-mcp.mcpAuthSecretName" . }}
-            {{- if not $mcpAuthSecret }}
-            {{- fail "mcp.auth.enabled=true requires a token source: set mcp.auth.existingSecret.name or mcp.auth.onePasswordItem.itemPath" }}
+            {{- if not .Values.mcp.auth.existingSecret.name }}
+            {{- fail "mcp.auth.enabled=true requires mcp.auth.existingSecret.name (a Secret holding the bearer token; create it yourself or ship it via extraObjects)" }}
             {{- end }}
             - name: ANYCTL_MCP_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ $mcpAuthSecret }}
-                  key: {{ include "anyctl-mcp.mcpAuthSecretKey" . }}
+                  name: {{ .Values.mcp.auth.existingSecret.name }}
+                  key: {{ .Values.mcp.auth.existingSecret.key }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- range . }}
@@ -83,6 +86,10 @@ spec:
             {{- end }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz

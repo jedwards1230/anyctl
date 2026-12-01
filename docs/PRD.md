@@ -216,7 +216,7 @@ gojq is used everywhere. `json` mode is pretty-printed with HTML escaping off, m
 | Releases | One immutable `vX.Y.Z` per merged PR, by label rule. Static `CGO_ENABLED=0` binaries for linux/darwin × amd64/arm64, each with a `.sha256`. | `.github/workflows/release.yml`, `.github/.releaseignore` |
 | Signing | Aggregate `SHA256SUMS` is cosign keyless-signed (`SHA256SUMS.sigstore.json`). | `release.yml` |
 | Image | `ghcr.io/jedwards1230/anyctl:{version,latest}`, multi-arch, bundles `op`, non-root, default `mcp --http :9000`. | `Dockerfile` |
-| Chart | `oci://ghcr.io/jedwards1230/charts/anyctl-mcp`. Config/profile/services from ConfigMaps; bearer auth via existingSecret or OnePasswordItem; opt-in NetworkPolicy. | `deploy/helm/anyctl-mcp/` |
+| Chart | `oci://ghcr.io/jedwards1230/charts/anyctl-mcp`. Config/profile/services from ConfigMaps; bearer and op tokens read from existing Secrets by name (any secrets handler; `extraObjects` can ship its manifest); opt-in NetworkPolicy. | `deploy/helm/anyctl-mcp/` |
 | `go install` | `github.com/jedwards1230/anyctl@vX.Y.Z`. | `main.go` `resolveVersion` |
 | Telemetry | Off unless `OTEL_EXPORTER_OTLP_(TRACES_)ENDPOINT` is set. One span per CLI invocation (`<svc> <cmd>`) or per MCP tool call (`<svc>_<cmd>`). Pipeline steps are span events. http/protobuf by default, grpc optional, 2s bounded flush, fail-open. No metrics. | `internal/telemetry/telemetry.go` |
 

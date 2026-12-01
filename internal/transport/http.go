@@ -39,7 +39,7 @@ type HTTPRequest struct {
 }
 
 // defaultMaxResponseBytes caps the response body when a request leaves
-// MaxResponseBytes unset. 64 MiB is generous for homelab JSON and >= the
+// MaxResponseBytes unset. 64 MiB is generous for typical API JSON and >= the
 // jsonrpc-ws per-frame cap (16 MiB).
 const defaultMaxResponseBytes int64 = 64 << 20
 

@@ -1,0 +1,106 @@
+# Example values exercising the chart's optional template paths (bearer auth,
+# op token, services, extraEnv/envFrom, extraObjects, Ingress, NetworkPolicy).
+# Render with: helm template anyctl-mcp . -f example-values.yaml
+mcp:
+  services: [httpbin]
+  auth:
+    enabled: true
+    existingSecret:
+      name: anyctl-mcp-bearer
+
+# The op service-account token Secret must already exist (e.g. created with
+# `kubectl create secret generic anyctl-op-token --from-literal=token=...`);
+# only the bearer-token Secret below is shipped via extraObjects.
+auth:
+  existingSecret:
+    name: anyctl-op-token
+
+config:
+  profileYaml: |
+    version: 1
+    services:
+      httpbin:
+        base_url: https://httpbin.org
+  servicesYaml:
+    httpbin: |
+      name: httpbin
+      auth:
+        strategy: none
+      commands:
+        get:
+          method: GET
+          path: /get
+
+extraEnv:
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://otel-collector.observability.svc:4317
+envFrom:
+  - configMapRef:
+      name: anyctl-extra-env
+
+extraObjects:
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: anyctl-mcp-bearer
+    spec:
+      secretStoreRef: { kind: ClusterSecretStore, name: example-store }
+      target: { name: anyctl-mcp-bearer }
+      data:
+        - secretKey: token
+          remoteRef: { key: anyctl/mcp-bearer }
+  - |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: anyctl-extra-env
+      labels:
+        {{- include "anyctl-mcp.labels" . | nindent 4 }}
+    data:
+      OTEL_SERVICE_NAME: {{ include "anyctl-mcp.fullname" . }}
+
+ingress:
+  enabled: true
+  host: anyctl.example.com
+  tls: true
+
+networkPolicy:
+  enabled: true
+  ingress:
+    from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: example-gateway
+      # The ingress controller, so the Ingress above can reach the pod
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+  egress:
+    enabled: true
+    rules:
+      # DNS to the cluster resolver
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: kube-system
+        ports:
+          - { port: 53, protocol: UDP }
+          - { port: 53, protocol: TCP }
+      # The OTLP collector set in extraEnv
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: observability
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: otel-collector
+        ports:
+          - { port: 4317, protocol: TCP }
+      # Private service hosts
+      - to:
+          - ipBlock: { cidr: 192.0.2.0/24 }
+      # Public HTTPS (httpbin.org, and 1Password for op:// resolution)
+      - to:
+          - ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] }
+        ports:
+          - { port: 443, protocol: TCP }

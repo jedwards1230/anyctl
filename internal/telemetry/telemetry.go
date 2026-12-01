@@ -3,8 +3,8 @@
 // OTLP endpoint — an unconfigured `anyctl radarr list` stays curl-fast. When an
 // endpoint is set, each invocation emits one span (service, command, method,
 // status, duration) so back-to-back and parallel-agent calls are traceable in
-// Tempo. Shutdown flushes with a short timeout so a slow collector can never
-// hang the CLI.
+// any OTLP backend. Shutdown flushes with a short timeout so a slow collector
+// can never hang the CLI.
 //
 // The CLI emits one span per invocation; the MCP server reuses the same
 // provider and emits one span per tool call. Metrics remain future work.

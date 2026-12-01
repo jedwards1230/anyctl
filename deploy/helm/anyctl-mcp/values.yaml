@@ -1,6 +1,6 @@
 # Default values for anyctl-mcp.
-# A portable chart: site-specific bits (OnePasswordItem, LAN-only ingress) are
-# opt-in via values, so the chart is reusable anywhere.
+# A portable chart: optional integrations (Ingress, NetworkPolicy, extra
+# manifests) are opt-in via values, so the chart is reusable anywhere.
 
 replicaCount: 1
 
@@ -23,16 +23,17 @@ mcp:
   path: /mcp
   # --read-only: expose only read tools, skip every write command.
   readOnly: false
-  # --service allowlist; empty list = all services. e.g. [radarr, sonarr, truenas]
+  # --service allowlist; empty list = all services. e.g. [httpbin]
   services: []
   # Optional bearer-token auth on the /mcp endpoint. This is TRANSPORT-LAYER
   # access control (who may reach the endpoint at all) — an app-layer boundary
   # that complements networkPolicy, NOT per-tool policy gating. When enabled
   # the token is injected as the ANYCTL_MCP_AUTH_TOKEN env var; callers must
   # then send `Authorization: Bearer <token>`. GET /healthz always stays
-  # unauthenticated. Pick exactly one token source (existingSecret or
-  # onePasswordItem); enabling without a source is a hard render error
-  # (fail-closed).
+  # unauthenticated. The token is read from an existing Kubernetes Secret
+  # (create it however you like: kubectl, External Secrets Operator, Sealed
+  # Secrets, the 1Password operator, or via extraObjects below); enabling
+  # without existingSecret.name is a hard render error (fail-closed).
   #
   # `mcp.http` (above) is a bare-port bind (":9000") — non-loopback, since a
   # Deployment must accept traffic on the pod network — so anyctl's
@@ -42,12 +43,9 @@ mcp:
   auth:
     enabled: false
     existingSecret:
+      # Name of the Secret holding the bearer token. Required when enabled.
       name: ""
-      key: token
-    onePasswordItem:
-      # Set itemPath to render a OnePasswordItem CRD (1Password operator) holding
-      # the bearer token. e.g. vaults/<vault>/items/<item>
-      itemPath: ""
+      # Key within that Secret holding the token value.
       key: token
   # Explicit opt-out of anyctl's secure-by-default requirement that a
   # non-loopback --http bind have an auth token configured. Only set this when
@@ -72,25 +70,21 @@ config:
   # the content for the ConfigMap; pre-indented input over-indents.
   # Example:
   #   servicesYaml:
-  #     radarr: |
-  #       name: radarr
-  #       auth: { strategy: header-key, ... }
+  #     httpbin: |
+  #       name: httpbin
+  #       auth: { strategy: none }
   #       ...
   servicesYaml: {}
 
-# 1Password service-account token used by `op` to resolve op:// refs.
-# Pick exactly one source. existingSecret is the portable default; set
-# onePasswordItem.itemPath to have the 1Password operator mint it instead.
+# 1Password service-account token used by `op` to resolve op:// refs, read from
+# an existing Kubernetes Secret and injected as the `env` variable below. Leave
+# existingSecret.name empty if your profile resolves no op:// refs.
 auth:
   env: OP_SERVICE_ACCOUNT_TOKEN
   existingSecret:
+    # Name of the Secret holding the token.
     name: ""
-    key: token
-  onePasswordItem:
-    # Set itemPath to render a OnePasswordItem CRD (1Password operator).
-    # e.g. vaults/<vault>/items/<item>
-    itemPath: ""
-    # Key within the synced secret holding the token value.
+    # Key within that Secret holding the token value.
     key: token
 
 # Extra environment variables for the MCP server container, as raw Kubernetes
@@ -99,7 +93,7 @@ auth:
 # when OTEL_EXPORTER_OTLP_ENDPOINT is set, e.g.
 #   extraEnv:
 #     - name: OTEL_EXPORTER_OTLP_ENDPOINT
-#       value: http://tempo.monitoring.svc:4317
+#       value: http://otel-collector.observability.svc:4317
 #     - name: OTEL_EXPORTER_OTLP_PROTOCOL   # grpc | http/protobuf
 #       value: grpc
 #     - name: OTEL_SERVICE_NAME
@@ -107,6 +101,10 @@ auth:
 # Setting a name the chart already manages (auth.env, ANYCTL_MCP_AUTH_TOKEN) is
 # a render error: configure those through auth.* / mcp.auth.* instead.
 extraEnv: []
+
+# Extra envFrom sources (configMapRef / secretRef) for the MCP server container.
+# Chart-managed `env` entries take precedence over anything set here.
+envFrom: []
 
 service:
   type: ClusterIP
@@ -128,8 +126,7 @@ resources:
     memory: 256Mi
 
 # fsGroup matches the container's uid/gid (10001) so the writable emptyDir
-# mounts (HOME, /tmp) are group-owned by the running user. This pod has no
-# shared (e.g. NFS) storage, so no external fsGroup convention applies here.
+# mounts (HOME, /tmp) are group-owned by the running user.
 podSecurityContext:
   fsGroup: 10001
   # Set at both pod and container level: the container securityContext below is
@@ -150,9 +147,10 @@ securityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# NetworkPolicy for the MCP pod. The /mcp endpoint has NO app-layer auth, so
-# network reachability IS the access boundary — enable this in any cluster that
-# supports NetworkPolicy. Off by default to keep the chart portable.
+# NetworkPolicy for the MCP pod: a network-layer boundary that composes with the
+# bearer-token auth above (mcp.auth). It is the only boundary when
+# mcp.allowUnauthenticated is set, so enable it in that case. Off by default to
+# keep the chart portable.
 networkPolicy:
   enabled: false
   ingress:
@@ -172,3 +170,9 @@ affinity: {}
 podAnnotations: {}
 # -- Additional pod labels
 podLabels: {}
+
+# Extra Kubernetes manifests rendered with the release (e.g. an ExternalSecret,
+# SealedSecret or OnePasswordItem that creates the Secrets referenced above).
+# Each entry is a manifest object or a YAML string; both are passed through
+# `tpl`, so `{{ include "anyctl-mcp.fullname" . }}` and similar work.
+extraObjects: []
