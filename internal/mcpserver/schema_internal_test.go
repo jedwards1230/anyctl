@@ -14,7 +14,7 @@ func schemaProps(t *testing.T, c *command.Command) map[string]any {
 	var schema struct {
 		Properties map[string]any `json:"properties"`
 	}
-	if err := json.Unmarshal(buildSchema(c), &schema); err != nil {
+	if err := json.Unmarshal(buildSchema(c, ""), &schema); err != nil {
 		t.Fatalf("unmarshal schema: %v", err)
 	}
 	return schema.Properties

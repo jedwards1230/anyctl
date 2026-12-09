@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,8 +37,9 @@ import (
 // bridge; a host that doesn't falls back to the tool's TextContent.
 const resultResourceURI = "ui://" + brand.FederationName + "/result"
 
-// argRe finds {arg.N} and {argN} placeholders in a template string.
-var argRe = regexp.MustCompile(`\{arg\.?(\d+)\}`)
+// argRe finds {arg.N} and {argN} placeholders in a template string, including
+// ones carrying an encoding filter ({arg0|query}, {arg.1|path|path}).
+var argRe = regexp.MustCompile(`\{arg\.?(\d+)(?:\|[A-Za-z0-9_|]*)?\}`)
 
 // scanArgIndices returns the larger of max and the highest arg index referenced
 // in s. Reused across every templated field so the schema and call-time arg
@@ -71,10 +73,33 @@ func maxArgIndex(c *command.Command) int {
 	return max
 }
 
+// acceptsQuery reports whether a named command honors an extra query string:
+// a single http request (a steps pipeline builds each step's query itself, and
+// jsonrpc-ws has no URL). The schema and handleCall share it, so a tool only
+// advertises — and only reads — inputs the engine will actually apply.
+func acceptsQuery(c *command.Command, transport string) bool {
+	return (transport == "" || transport == "http") && len(c.Steps) == 0
+}
+
+// acceptsLimit reports whether a named command pages through results, so a
+// limit bounds the item count (the CLI's --limit). Single-call styles
+// (none/fixed-query) get no limit input.
+func acceptsLimit(c *command.Command, transport string) bool {
+	if !acceptsQuery(c, transport) {
+		return false
+	}
+	switch c.Pagination.Style {
+	case "cursor", "page-number", "page-until-short":
+		return true
+	}
+	return false
+}
+
 // buildSchema builds a minimal JSON Schema for a command's inputs.
-// Properties: arg0…argN (string, optional), filter (string, optional),
-// raw (boolean, optional). Required array is always empty.
-func buildSchema(c *command.Command) json.RawMessage {
+// Properties: arg0…argN (string), query (string; http single-request commands),
+// limit (integer; paginated commands), filter (string), raw and dry_run
+// (boolean). All optional — the required array is always empty.
+func buildSchema(c *command.Command, transport string) json.RawMessage {
 	props := make(map[string]any)
 
 	// Positional arg properties.
@@ -84,6 +109,20 @@ func buildSchema(c *command.Command) json.RawMessage {
 		props[key] = map[string]any{
 			"type":        "string",
 			"description": fmt.Sprintf("positional argument %d", i),
+		}
+	}
+
+	if acceptsQuery(c, transport) {
+		props["query"] = map[string]any{
+			"type":        "string",
+			"description": "extra URL-encoded query string appended to the command's own, e.g. status=active&sort=name",
+		}
+	}
+	if acceptsLimit(c, transport) {
+		props["limit"] = map[string]any{
+			"type":        "integer",
+			"minimum":     1,
+			"description": "max items to return; stops paging once reached (also sent as limit=N)",
 		}
 	}
 
@@ -350,7 +389,7 @@ func BuildServer(
 			tool := &mcp.Tool{
 				Name:        capturedName,
 				Description: toolDesc(c),
-				InputSchema: buildSchema(c),
+				InputSchema: buildSchema(c, svc.Transport),
 				Annotations: buildAnnotations(svc.Name, id, c),
 			}
 			if m := uiMeta(c.Write); m != nil {
@@ -401,6 +440,7 @@ func registerVerbTools(
 	stderr io.Writer,
 	registered map[string]bool,
 ) {
+	example := verbExample(svc.Transport, cmds)
 	add := func(verb, method string, write bool) {
 		// A named manifest command of the same id takes precedence.
 		if _, taken := cmds[verb]; taken {
@@ -422,8 +462,8 @@ func registerVerbTools(
 		capturedVerb := verb
 		tool := &mcp.Tool{
 			Name:        name,
-			Description: verbDesc(svc.Name, verb),
-			InputSchema: verbSchema(verb),
+			Description: verbDesc(svc.Name, verb, example),
+			InputSchema: verbSchema(verb, example),
 			Annotations: buildAnnotations(svc.Name, verb, stub),
 		}
 		if m := uiMeta(write); m != nil {
@@ -482,11 +522,43 @@ func handleCall(
 		}
 	}
 
-	filter, _ := raw["filter"].(string)
-	rawFlag, _ := raw["raw"].(bool)
-	dryRun, _ := raw["dry_run"].(bool)
+	flags := commonFlags(raw)
+	if acceptsQuery(c, svc.Transport) {
+		flags.Query, _ = raw["query"].(string)
+	}
+	if acceptsLimit(c, svc.Transport) {
+		limit, err := limitArg(raw)
+		if err != nil {
+			return errorResult(err.Error()), nil
+		}
+		flags.Limit = limit
+	}
 
-	return executeAndRender(ctx, svc, c, args, filter, rawFlag, dryRun, cfg, tracer, stderr), nil
+	return executeAndRender(ctx, svc, c, args, flags, cfg, tracer, stderr), nil
+}
+
+// commonFlags reads the universal MCP-layer inputs every tool takes.
+func commonFlags(raw map[string]any) engine.Flags {
+	var f engine.Flags
+	f.Filter, _ = raw["filter"].(string)
+	f.Raw, _ = raw["raw"].(bool)
+	f.DryRun, _ = raw["dry_run"].(bool)
+	return f
+}
+
+// limitArg reads the optional limit input. Absent → 0 (unbounded, the engine
+// default). A JSON number that is not a positive integer is a tool error rather
+// than a silent truncation to some other bound.
+func limitArg(raw map[string]any) (int, error) {
+	v, ok := raw["limit"]
+	if !ok || v == nil {
+		return 0, nil
+	}
+	n, ok := v.(float64)
+	if !ok || n < 1 || n != math.Trunc(n) || n > math.MaxInt32 {
+		return 0, fmt.Errorf("limit must be a positive integer, got %v", v)
+	}
+	return int(n), nil
 }
 
 // handleVerb dispatches one generic-verb tool call. It builds the args slice
@@ -509,17 +581,13 @@ func handleVerb(
 		return errorResult(fmt.Sprintf("unmarshal arguments: %v", err)), nil
 	}
 
-	filter, _ := raw["filter"].(string)
-	rawFlag, _ := raw["raw"].(bool)
-	dryRun, _ := raw["dry_run"].(bool)
-
 	c, err := command.Verb(svc.Transport, verb, verbArgs(verb, raw))
 	if err != nil {
 		// e.g. missing path/method — surface as a tool-level error, never a panic.
 		return errorResult(err.Error()), nil
 	}
 
-	return executeAndRender(ctx, svc, c, nil, filter, rawFlag, dryRun, cfg, tracer, stderr), nil
+	return executeAndRender(ctx, svc, c, nil, commonFlags(raw), cfg, tracer, stderr), nil
 }
 
 // verbArgs maps the structured tool inputs of a generic-verb call to the
@@ -575,9 +643,7 @@ func executeAndRender(
 	svc *manifest.Service,
 	c *command.Command,
 	args []string,
-	filter string,
-	rawFlag bool,
-	dryRun bool,
+	flags engine.Flags,
 	cfg manifest.Config,
 	tracer trace.Tracer,
 	stderr io.Writer,
@@ -590,19 +656,15 @@ func executeAndRender(
 		Service: svc,
 		Command: c,
 		Args:    args,
-		Flags: engine.Flags{
-			Filter: filter,
-			Raw:    rawFlag,
-			DryRun: dryRun,
-		},
-		Runner: nil, // real op resolver
+		Flags:   flags,
+		Runner:  nil, // real op resolver
 	}, stderr)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		code := agentsafety.Classify(err)
 		status, _ := agentsafety.HTTPStatus(err)
-		auditMutation(stderr, svc, c, args, dryRun, "error", agentsafety.ClassName(code), status)
+		auditMutation(stderr, svc, c, args, flags.DryRun, "error", agentsafety.ClassName(code), status)
 		return errorResultErr(err)
 	}
 
@@ -613,8 +675,8 @@ func executeAndRender(
 	}
 
 	renderOpts := output.Options{
-		Filter:        filter,
-		Raw:           rawFlag,
+		Filter:        flags.Filter,
+		Raw:           flags.Raw,
 		DefaultMode:   cfg.Defaults.Output,
 		ResponseCodec: res.ResponseCodec,
 	}
@@ -625,11 +687,11 @@ func executeAndRender(
 		span.SetStatus(codes.Error, renderErr.Error())
 		code := agentsafety.Classify(renderErr)
 		status, _ := agentsafety.HTTPStatus(renderErr)
-		auditMutation(stderr, svc, c, args, dryRun, "error", agentsafety.ClassName(code), status)
+		auditMutation(stderr, svc, c, args, flags.DryRun, "error", agentsafety.ClassName(code), status)
 		return errorResultErr(renderErr)
 	}
 
-	auditMutation(stderr, svc, c, args, dryRun, "ok", "", 0)
+	auditMutation(stderr, svc, c, args, flags.DryRun, "ok", "", 0)
 
 	result := textResult(sb.String())
 
@@ -711,23 +773,57 @@ func uiHints(ui manifest.UI) any {
 	return ui
 }
 
+// verbExample derives a service-specific example for the generic-verb tool
+// descriptions from the service's own named commands: the first (by sorted id)
+// single-request command with a literal path (no {token}) for http, or the
+// first command's method name for jsonrpc-ws. Empty when no command qualifies —
+// the description then carries no example rather than a wrong one.
+func verbExample(transport string, cmds map[string]*command.Command) string {
+	for _, id := range command.SortedIDs(cmds) {
+		c := cmds[id]
+		if len(c.Steps) > 0 {
+			continue
+		}
+		if transport == "jsonrpc-ws" {
+			if c.Method != "" {
+				return c.Method
+			}
+			continue
+		}
+		if strings.HasPrefix(c.Path, "/") && !strings.Contains(c.Path, "{") {
+			return c.Path
+		}
+	}
+	return ""
+}
+
+// eg renders an optional ", e.g. <example>" suffix.
+func eg(example string) string {
+	if example == "" {
+		return ""
+	}
+	return ", e.g. " + example
+}
+
 // verbDesc builds a clear, self-documenting description for a generic-verb tool.
 // Write verbs are flagged MUTATING in the prose (and keep the [WRITE] signal
-// consistent with toolDesc).
-func verbDesc(svcName, verb string) string {
+// consistent with toolDesc). example is the service-derived path (or jsonrpc
+// method) from verbExample; empty omits it.
+func verbDesc(svcName, verb, example string) string {
+	path := "path: API path relative to the service base URL" + eg(example)
 	switch verb {
 	case "get":
-		return fmt.Sprintf("Generic GET against the %s API. path: API path (e.g. /api/v3/...); query: optional query string. Use filter for a jq expression over the JSON response.", svcName)
+		return fmt.Sprintf("Generic GET against the %s API. %s; query: optional URL-encoded query string. Use filter for a jq expression over the JSON response.", svcName, path)
 	case "post":
-		return fmt.Sprintf("Generic POST against the %s API (MUTATING). path: API path; body: optional inline JSON. Use filter for a jq expression over the JSON response. [WRITE]", svcName)
+		return fmt.Sprintf("Generic POST against the %s API (MUTATING). %s; body: optional inline JSON. Use filter for a jq expression over the JSON response. [WRITE]", svcName, path)
 	case "put":
-		return fmt.Sprintf("Generic PUT (full replace) against the %s API (MUTATING). path: API path; body: optional inline JSON. Use filter for a jq expression over the JSON response. [WRITE]", svcName)
+		return fmt.Sprintf("Generic PUT (full replace) against the %s API (MUTATING). %s; body: optional inline JSON. Use filter for a jq expression over the JSON response. [WRITE]", svcName, path)
 	case "patch":
-		return fmt.Sprintf("Generic PATCH (partial update) against the %s API (MUTATING). path: API path; body: optional inline JSON. Use filter for a jq expression over the JSON response. [WRITE]", svcName)
+		return fmt.Sprintf("Generic PATCH (partial update) against the %s API (MUTATING). %s; body: optional inline JSON. Use filter for a jq expression over the JSON response. [WRITE]", svcName, path)
 	case "delete":
-		return fmt.Sprintf("Generic DELETE against the %s API (MUTATING). path: API path. Use filter for a jq expression over the JSON response. [WRITE]", svcName)
+		return fmt.Sprintf("Generic DELETE against the %s API (MUTATING). %s. Use filter for a jq expression over the JSON response. [WRITE]", svcName, path)
 	case "call":
-		return fmt.Sprintf("Generic jsonrpc call against the %s API (MUTATING). method: jsonrpc method; params: optional JSON array. Use filter for a jq expression over the JSON response. [WRITE]", svcName)
+		return fmt.Sprintf("Generic jsonrpc call against the %s API (MUTATING). method: jsonrpc method%s; params: optional JSON array. Use filter for a jq expression over the JSON response. [WRITE]", svcName, eg(example))
 	}
 	return ""
 }
@@ -735,25 +831,27 @@ func verbDesc(svcName, verb string) string {
 // verbSchema builds the JSON Schema for a generic-verb tool. Unlike buildSchema
 // (arg0…argN positional), verbs take named inputs — path/query/body or
 // method/params — with path/method marked required. Every tool also carries the
-// universal filter (string) and raw (boolean) flags.
-func verbSchema(verb string) json.RawMessage {
+// universal filter (string) and raw (boolean) flags. example (from verbExample)
+// is appended to the path/method description when non-empty.
+func verbSchema(verb, example string) json.RawMessage {
 	props := make(map[string]any)
 	var required []string
+	pathProp := map[string]any{"type": "string", "description": "API path relative to the service base URL" + eg(example)}
 
 	switch verb {
 	case "get":
-		props["path"] = map[string]any{"type": "string", "description": "API path, e.g. /api/v3/core/users/"}
-		props["query"] = map[string]any{"type": "string", "description": "optional query string, e.g. search=foo&page=1"}
+		props["path"] = pathProp
+		props["query"] = map[string]any{"type": "string", "description": "optional URL-encoded query string, e.g. search=foo&page=1"}
 		required = []string{"path"}
 	case "post", "put", "patch":
-		props["path"] = map[string]any{"type": "string", "description": "API path, e.g. /api/v3/core/users/"}
+		props["path"] = pathProp
 		props["body"] = map[string]any{"type": "string", "description": "optional inline JSON request body"}
 		required = []string{"path"}
 	case "delete":
-		props["path"] = map[string]any{"type": "string", "description": "API path, e.g. /api/v3/core/users/42/"}
+		props["path"] = pathProp
 		required = []string{"path"}
 	case "call":
-		props["method"] = map[string]any{"type": "string", "description": "jsonrpc method name, e.g. system.info"}
+		props["method"] = map[string]any{"type": "string", "description": "jsonrpc method name" + eg(example)}
 		props["params"] = map[string]any{"type": "string", "description": "optional JSON array of params, e.g. [\"arg\", 2]"}
 		required = []string{"method"}
 	}

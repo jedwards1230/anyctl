@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/jedwards1230/anyctl/internal/command"
+	"github.com/jedwards1230/anyctl/internal/engine"
 	"github.com/jedwards1230/anyctl/internal/manifest"
 	"github.com/jedwards1230/anyctl/internal/output"
 )
@@ -61,7 +62,7 @@ func TestStructuredContentDegradeWhenFilteredFails(t *testing.T) {
 	tracer := noop.NewTracerProvider().Tracer("test")
 	cfg := manifest.Config{Secret: manifest.SecretResolver{Command: []string{"op", "read", "{ref}"}}}
 
-	result := executeAndRender(context.Background(), svc, c, nil, "", false, false, cfg, tracer, &stderr)
+	result := executeAndRender(context.Background(), svc, c, nil, engine.Flags{}, cfg, tracer, &stderr)
 
 	if result.IsError {
 		t.Fatalf("call must still succeed when the structured builder fails; got error: %v", result.Content)
