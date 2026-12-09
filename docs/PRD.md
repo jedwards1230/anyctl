@@ -138,8 +138,14 @@ secret classifies as usage (exit 2).
 
 Tokens: `{secret.X}`, `{env.X}` (unset → `""`), `{argN}` / `{arg.N}` (positional), and
 `{name}` (a service var, or in pipelines an extracted or captured var). Braces that don't
-match a token (JSON) pass through literally. There is no escaping, no defaults, no
-conditionals and no filters. Template expansion covers path, query, headers, body,
+match a token (JSON) pass through literally. Substitution is raw by default. The one
+modifier is a closed set of encoding filters after `|`: `{token|query}` (`url.QueryEscape`,
+for a query-string value) and `{token|path}` (`url.PathEscape`, for one path segment),
+chained left to right (`{arg0|path|path}` double-encodes). An unknown filter is an error,
+and `lint` checks it statically. Raw stays the default because passthrough commands
+(`path: "{arg.0}"`, `query: "{arg1}"`) take whole paths and query strings. There are no
+defaults and no conditionals. The scrubber also redacts the percent-encoded forms of a
+secret. Template expansion covers path, query, headers, body,
 `params`, auth values and `base_url`. The jq fields (`extract`, `when`,
 `body_transform`, `output.filter`) are not templates.
 
@@ -198,7 +204,7 @@ gojq is used everywhere. `json` mode is pretty-printed with HTML escaping off, m
 | Capability | Behavior |
 |---|---|
 | Tools | One tool per non-`mcp_ignore` command, named `<prefix>_<command>`. The prefix is the selector with `:`→`-`, so only a cross-catalog collision renames tools. Plus generic `<prefix>_get/_post/_put/_patch/_delete` (HTTP; no HEAD) or `<prefix>_call` (ws). |
-| Input schema | Named commands: `arg0..argN` (strings; N is the highest `{argN}` across path, query, body, params and step path/query/body), `filter`, `raw`, `dry_run`, with `required: []`. Verbs: named `path`/`query`/`body` or `method`/`params`, with `path`/`method` required. |
+| Input schema | Named commands: `arg0..argN` (strings; N is the highest `{argN}`, filtered or not, across path, query, body, params and step path/query/body), `filter`, `raw`, `dry_run`, with `required: []`. A single-request HTTP command adds `query` (the CLI's `--query`); one with `cursor`/`page-number`/`page-until-short` pagination adds `limit` (integer ≥ 1, the CLI's `--limit`). Pipelines and jsonrpc-ws commands get neither. Verbs: named `path`/`query`/`body` or `method`/`params`, with `path`/`method` required; the path/method example is derived from the service's first literal-path (or ws method) command, or omitted. |
 | Scoping | `--read-only` omits tools where `Write` is true. `--service a,b` is an allowlist and accepts qualified names. Unknown names exit 2. |
 | Write classification | HTTP: any method other than GET/HEAD/OPTIONS/empty. jsonrpc: anything not matching `.query/.get/.config/core.ping/.list/.info`. `call` is always write. `command.go` `isWrite`. |
 | Annotations | `readOnlyHint`; DELETE/PUT get `destructive` + `idempotent`; POST/PATCH get non-destructive; `openWorldHint` is always true; descriptions carry a `[WRITE]` suffix. `agentsafety.Hints`, `TestHints`. |

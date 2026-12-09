@@ -271,8 +271,8 @@
       "properties": {
         "help": { "type": "string", "description": "Help text shown in service help." },
         "method": { "type": "string", "description": "HTTP verb OR jsonrpc method name." },
-        "path": { "type": "string", "description": "Request path." },
-        "query": { "type": "string", "description": "Query string." },
+        "path": { "type": "string", "description": "Request path template. {argN}/{var}/{secret.X}/{env.X} substitute RAW; append |path to path-escape a single segment ({arg0|path}: \"/\" -> %2F; {arg0|path|path} double-encodes)." },
+        "query": { "type": "string", "description": "Query-string template. Tokens substitute RAW; append |query to query-escape a value (term={arg0|query}: space -> +, & = : percent-encoded). Filters: query, path; chain left to right." },
         "headers": {
           "type": "object",
           "additionalProperties": { "type": "string" },
@@ -349,8 +349,8 @@
         "id": { "type": "string", "description": "Step id (for diagnostics / references)." },
         "endpoint": { "type": "string", "description": "Named endpoint for this step." },
         "method": { "type": "string", "description": "HTTP verb OR jsonrpc method." },
-        "path": { "type": "string", "description": "Request path." },
-        "query": { "type": "string", "description": "Query string." },
+        "path": { "type": "string", "description": "Request path template. {argN}/{var}/{secret.X}/{env.X} substitute RAW; append |path to path-escape a single segment ({arg0|path}: \"/\" -> %2F; {arg0|path|path} double-encodes)." },
+        "query": { "type": "string", "description": "Query-string template. Tokens substitute RAW; append |query to query-escape a value (term={arg0|query}: space -> +, & = : percent-encoded). Filters: query, path; chain left to right." },
         "body": { "type": "string", "description": "Inline JSON or @file." },
         "decode": { "type": "string", "description": "Response decode hint (e.g. xml)." },
         "when": { "type": "string", "description": "jq guard; step runs only when truthy." },

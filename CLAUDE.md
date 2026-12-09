@@ -37,7 +37,8 @@ main.go                 entry → internal/cli
 internal/
   manifest/   YAML model + XDG load/merge + schema validation + installed-catalog merge + catalog store
   command/    format-neutral Command model + producers (commands: block, generic verbs)
-  template/   {secret.X}/{env.X}/{arg.N}/{var} expansion (JSON braces pass through)
+  template/   {secret.X}/{env.X}/{arg.N}/{var} expansion (JSON braces pass through);
+              raw by default, opt-in |query / |path encoding filters
   secret/     scheme-dispatched Provider interface (op:// → 1Password) + env override
               + idioms + cache; op provider injects OP_SERVICE_ACCOUNT_TOKEN into
               its subprocess only (never argv/log)

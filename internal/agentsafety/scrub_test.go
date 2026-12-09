@@ -62,3 +62,25 @@ func TestScrubberDedupe(t *testing.T) {
 		t.Fatalf("Scrub = %q", got)
 	}
 }
+
+// TestScrubberEncodedForms proves a secret templated through an encoding filter
+// ({secret.X|query}, {secret.X|path}, chained) is still scrubbed from a logged
+// URL, where it appears percent-encoded rather than verbatim.
+func TestScrubberEncodedForms(t *testing.T) {
+	s := NewScrubber([]string{"a b/c&d"})
+	cases := []struct {
+		name, in, want string
+	}{
+		{"verbatim", "x=a b/c&d", "x=<redacted>"},
+		{"query-escaped", "https://h/api?key=a+b%2Fc%26d&x=1", "https://h/api?key=<redacted>&x=1"},
+		{"path-escaped", "https://h/t/a%20b%2Fc&d/x", "https://h/t/<redacted>/x"},
+		{"double path-escaped", "https://h/t/a%2520b%252Fc&d/x", "https://h/t/<redacted>/x"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := s.Scrub(c.in); got != c.want {
+				t.Errorf("Scrub(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
