@@ -112,6 +112,31 @@ annotations:
   tags: [media, critical]
 ```
 
+### Templates and encoding
+
+Request fields (`path`, `query`, `headers`, `body`, `params`, auth values) take
+`{argN}` / `{arg.N}` (positional args), `{name}` (a service var),
+`{secret.X}`, and `{env.X}`. Substitution is **raw** by default, which is what a
+passthrough command wants (`path: "{arg.0}"` taking a whole `/api/v3/movie`).
+When an arg is a *value*, add an encoding filter so spaces and reserved
+characters can't break the URL or inject extra parameters:
+
+| Syntax | Encodes with | `"the matrix"` / `"library/nginx"` becomes |
+|---|---|---|
+| `{arg0}` | nothing (raw) | `the matrix` / `library/nginx` |
+| `{arg0\|query}` | `url.QueryEscape` — for a query-string value | `the+matrix` / `library%2Fnginx` |
+| `{arg0\|path}` | `url.PathEscape` — for one path segment | `the%20matrix` / `library%2Fnginx` |
+| `{arg0\|path\|path}` | filters chain left to right | `the%2520matrix` / `library%252Fnginx` |
+
+```yaml
+commands:
+  lookup: { method: GET, path: /api/v3/movie/lookup, query: "term={arg0|query}" }
+  artifacts: { method: GET, path: "/projects/{arg0|path}/repositories/{arg1|path|path}/artifacts" }
+```
+
+Filters work on any token (`{secret.api_key|query}`, `{region|path}`). The set is
+closed — an unknown filter fails `anyctl lint`.
+
 Config lives under `$XDG_CONFIG_HOME/anyctl` (or `~/.config/anyctl`); override
 with `ANYCTL_CONFIG_DIR` or `--config-dir`:
 
@@ -158,6 +183,13 @@ answer 405), issues no `Mcp-Session-Id`, and serves both legacy
 `initialize`-negotiated clients and the sessionless 2026-07-28 revision. It also exposes the generic verbs (`<svc>_get/_post/…`, `<svc>_call`)
 so an agent gets the full write surface; `--read-only` drops the write verbs and
 `--service` restricts to named services.
+
+A named-command tool takes `arg0…argN`, `filter`, `raw`, and `dry_run`. A
+single-request HTTP command also takes `query` (an extra URL-encoded query
+string appended to the manifest's, like the CLI's `--query`), and a paginated
+command (`cursor` / `page-number` / `page-until-short`) takes `limit` (stops
+paging at N items and sends `limit=N`, like `--limit`). The generic verb tools'
+path example comes from the service's own commands.
 
 Read tools additionally link an [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
 result View — a universal table/record/tree HTML view a supporting host renders

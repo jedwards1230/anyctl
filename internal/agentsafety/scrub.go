@@ -12,6 +12,7 @@
 package agentsafety
 
 import (
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -38,15 +39,17 @@ type Scrubber struct {
 func NewScrubber(values []string) *Scrubber {
 	seen := make(map[string]struct{}, len(values))
 	out := make([]string, 0, len(values))
-	for _, v := range values {
-		if v == "" {
+	for _, raw := range values {
+		if raw == "" {
 			continue // never blanket-replace on an empty value
 		}
-		if _, dup := seen[v]; dup {
-			continue
+		for _, v := range encodedForms(raw) {
+			if _, dup := seen[v]; dup {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
 		}
-		seen[v] = struct{}{}
-		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if len(out[i]) != len(out[j]) {
@@ -55,6 +58,22 @@ func NewScrubber(values []string) *Scrubber {
 		return out[i] < out[j] // stable tiebreak
 	})
 	return &Scrubber{values: out}
+}
+
+// encodedForms returns v plus every form a template encoding filter
+// ({secret.X|query}, {secret.X|path}, chained up to two deep) can put on the
+// wire, so a percent-encoded secret in a logged URL is scrubbed too.
+func encodedForms(v string) []string {
+	escapes := []func(string) string{url.QueryEscape, url.PathEscape}
+	forms := []string{v}
+	for _, e1 := range escapes {
+		once := e1(v)
+		forms = append(forms, once)
+		for _, e2 := range escapes {
+			forms = append(forms, e2(once))
+		}
+	}
+	return forms
 }
 
 // Scrub replaces every occurrence of a known secret value with <redacted>. A

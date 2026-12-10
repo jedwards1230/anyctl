@@ -2,17 +2,45 @@
 // requests: {secret.X} resolves a credential, {env.X} reads an env var, {arg.N}
 // and {argN} read a positional arg, and a bare {name} reads a service var.
 //
+// Substitution is raw by default. A token may carry one or more encoding
+// filters after a "|": {arg0|query} query-escapes the value (url.QueryEscape —
+// space→"+", "&"/"="/":" percent-encoded) for a query-string value, and
+// {arg0|path} path-escapes it (url.PathEscape — "/"→"%2F") for a single path
+// segment. Filters apply left to right, so {arg0|path|path} double-encodes.
+// Raw stays the default because passthrough commands rely on it (a
+// path: "{arg.0}" that takes a whole multi-segment API path, a query: "{arg1}"
+// that takes a whole query string).
+//
 // This is deliberately NOT a programming language — it is one-level substitution
 // only (the plan's "one templating grammar for requests"; jq is the separate
-// data grammar). Unknown tokens are an error so typos surface loudly.
+// data grammar). The filter set is closed: an unknown token or filter is an
+// error so typos surface loudly.
 package template
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
+
+// filters is the closed set of encoding filters a token may carry after "|".
+var filters = map[string]func(string) string{
+	"query": url.QueryEscape,
+	"path":  url.PathEscape,
+}
+
+// FilterNames returns the supported filter names, sorted (for docs/errors).
+func FilterNames() []string {
+	names := make([]string, 0, len(filters))
+	for n := range filters {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
 
 // Resolver lazily resolves a named secret to its value. Implemented by the
 // secret package; injected so template stays dependency-free.
@@ -29,10 +57,11 @@ type Env struct {
 }
 
 // tokenRe matches a well-formed template token: an identifier with optional
-// dotted/dashed segments (secret.api_key, env.HOST, arg.0, host). JSON object
-// braces never match (they contain quotes, colons, or nested braces), so a JSON
-// body passes through untouched without escaping.
-var tokenRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+// dotted/dashed segments (secret.api_key, env.HOST, arg.0, host), optionally
+// followed by "|filter" segments (arg0|query). JSON object braces never match
+// (they contain quotes, colons, or nested braces), so a JSON body passes
+// through untouched without escaping.
+var tokenRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*(\|[A-Za-z_][A-Za-z0-9_]*)*$`)
 
 // argTokenRe matches exactly a positional-arg token: arg<digits> or arg.<digits>
 // (e.g. arg0, arg.12). A var named "args", "argument", or "arg_region" does NOT
@@ -70,14 +99,58 @@ func (e Env) Expand(s string) (string, error) {
 			i++
 			continue
 		}
-		val, err := e.resolveToken(token, getenv)
+		name, chain, _ := strings.Cut(token, "|")
+		val, err := e.resolveToken(name, getenv)
 		if err != nil {
 			return "", err
+		}
+		if chain != "" {
+			if val, err = applyFilters(val, strings.Split(chain, "|")); err != nil {
+				return "", fmt.Errorf("template token {%s}: %w", token, err)
+			}
 		}
 		b.WriteString(val)
 		i += j + 1
 	}
 	return b.String(), nil
+}
+
+// applyFilters runs val through each named filter, left to right.
+func applyFilters(val string, names []string) (string, error) {
+	for _, n := range names {
+		f, ok := filters[n]
+		if !ok {
+			return "", fmt.Errorf("unknown filter %q (supported: %s)", n, strings.Join(FilterNames(), ", "))
+		}
+		val = f(val)
+	}
+	return val, nil
+}
+
+// CheckFilters statically validates every filter used in s's well-formed
+// tokens, without resolving anything — so `anyctl lint` rejects a typo like
+// {arg0|qurey} before it fails at call time.
+func CheckFilters(s string) error {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		j := strings.IndexByte(s[i:], '}')
+		if j < 0 {
+			return nil
+		}
+		token := s[i+1 : i+j]
+		if !tokenRe.MatchString(token) {
+			continue
+		}
+		if _, chain, ok := strings.Cut(token, "|"); ok {
+			if _, err := applyFilters("", strings.Split(chain, "|")); err != nil {
+				return fmt.Errorf("template token {%s}: %w", token, err)
+			}
+		}
+		i += j
+	}
+	return nil
 }
 
 func (e Env) resolveToken(token string, getenv func(string) string) (string, error) {

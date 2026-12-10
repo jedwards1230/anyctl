@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jedwards1230/anyctl/internal/filter"
+	"github.com/jedwards1230/anyctl/internal/template"
 )
 
 var validTransports = map[string]bool{
@@ -190,6 +191,9 @@ func validateCommand(id string, c Command, s *Service) error {
 	if err := validateUI(id, c.UI); err != nil {
 		return err
 	}
+	if err := checkTemplateFilters(c.Headers, c.Path, c.Query, c.Body, c.Params); err != nil {
+		return fmt.Errorf("command %q: %w", id, err)
+	}
 	if len(c.Steps) > 0 {
 		return validateSteps(id, c, s)
 	}
@@ -277,6 +281,9 @@ func validateStep(cmdID, stepID string, step Step, s *Service) error {
 	if step.Path == "" && step.Endpoint == "" {
 		return &ConfigError{Err: fmt.Errorf("command %q %s: must set path or endpoint", cmdID, stepID)}
 	}
+	if err := checkTemplateFilters(step.Headers, step.Path, step.Query, step.Body); err != nil {
+		return &ConfigError{Err: fmt.Errorf("command %q %s: %w", cmdID, stepID, err)}
+	}
 	for varName, expr := range step.Extract {
 		if _, err := filter.Compile(expr); err != nil {
 			return &ConfigError{Err: fmt.Errorf("command %q %s: extract %q: invalid jq %q: %w", cmdID, stepID, varName, expr, err)}
@@ -335,6 +342,9 @@ func validateAuth(a Auth, secrets map[string]Secret) error {
 	tmpls := []string{a.Value, a.Username, a.Password, a.TokenURL, a.ClientID, a.ClientSecret}
 	tmpls = append(tmpls, a.Params...)
 	for _, tmpl := range tmpls {
+		if err := template.CheckFilters(tmpl); err != nil {
+			return fmt.Errorf("auth: %w", err)
+		}
 		for _, ref := range secretRefs(tmpl) {
 			if _, ok := secrets[ref]; !ok {
 				return fmt.Errorf("auth references undeclared secret %q", ref)
@@ -438,7 +448,24 @@ func transportOf(t string) string {
 	return t
 }
 
-// secretRefs extracts the X from each {secret.X} token in a template.
+// checkTemplateFilters rejects an unknown encoding filter ({arg0|qurey}) in any
+// request template field, so lint catches it instead of the first call.
+func checkTemplateFilters(headers map[string]string, fields ...string) error {
+	for _, f := range fields {
+		if err := template.CheckFilters(f); err != nil {
+			return err
+		}
+	}
+	for k, v := range headers {
+		if err := template.CheckFilters(v); err != nil {
+			return fmt.Errorf("header %q: %w", k, err)
+		}
+	}
+	return nil
+}
+
+// secretRefs extracts the X from each {secret.X} token in a template. An
+// encoding filter suffix ({secret.X|query}) is not part of the secret name.
 func secretRefs(tmpl string) []string {
 	var out []string
 	rest := tmpl
@@ -452,7 +479,8 @@ func secretRefs(tmpl string) []string {
 		if j < 0 {
 			break
 		}
-		out = append(out, rest[:j])
+		name, _, _ := strings.Cut(rest[:j], "|")
+		out = append(out, name)
 		rest = rest[j+1:]
 	}
 	return out

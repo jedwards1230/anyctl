@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -351,5 +352,73 @@ func TestValidateUIPortableNoInManifestBindingUnaffected(t *testing.T) {
 	}
 	if err := Validate(portable); err != nil {
 		t.Fatalf("portable manifest with ui: block should validate clean, got %v", err)
+	}
+}
+
+// TestValidateTemplateFilters proves lint rejects an unknown encoding filter in
+// any request template field (command, step, header, auth) and accepts the
+// known ones — including on a {secret.X} token, whose filter suffix must not be
+// mistaken for part of the secret name.
+func TestValidateTemplateFilters(t *testing.T) {
+	secrets := map[string]Secret{"api_key": {Env: "X_API_KEY"}}
+	cases := []struct {
+		name    string
+		svc     Service
+		wantErr string
+	}{
+		{
+			name: "known filters pass",
+			svc: Service{Name: "x", Commands: map[string]Command{
+				"a": {Method: "GET", Path: "/r/{arg0|path|path}", Query: "q={arg1|query}"},
+			}},
+		},
+		{
+			name: "filtered secret resolves to the declared slot",
+			svc: Service{Name: "x", Secrets: secrets,
+				Auth:     Auth{Strategy: "header-key", Header: "X-Key", Value: "{secret.api_key|query}"},
+				Commands: map[string]Command{"a": {Method: "GET", Path: "/a"}}},
+		},
+		{
+			name: "typo in command query",
+			svc: Service{Name: "x", Commands: map[string]Command{
+				"a": {Method: "GET", Path: "/a", Query: "q={arg0|qurey}"},
+			}},
+			wantErr: `unknown filter "qurey"`,
+		},
+		{
+			name: "typo in command header",
+			svc: Service{Name: "x", Commands: map[string]Command{
+				"a": {Method: "GET", Path: "/a", Headers: map[string]string{"X-Q": "{arg0|json}"}},
+			}},
+			wantErr: `unknown filter "json"`,
+		},
+		{
+			name: "typo in a step path",
+			svc: Service{Name: "x", Commands: map[string]Command{
+				"a": {Method: "POST", Steps: []Step{{ID: "s", Method: "GET", Path: "/x/{arg0|paht}"}}},
+			}},
+			wantErr: `unknown filter "paht"`,
+		},
+		{
+			name: "typo in auth value",
+			svc: Service{Name: "x", Secrets: secrets,
+				Auth:     Auth{Strategy: "bearer", Value: "{secret.api_key|base64}"},
+				Commands: map[string]Command{"a": {Method: "GET", Path: "/a"}}},
+			wantErr: `unknown filter "base64"`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := Validate(&c.svc)
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Fatalf("Validate() = %v, want error containing %q", err, c.wantErr)
+			}
+		})
 	}
 }
