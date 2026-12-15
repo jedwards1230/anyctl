@@ -178,7 +178,11 @@ func TestREADMESecretsExampleLoads(t *testing.T) {
 		t.Fatal("README has no ```yaml block starting with secrets:")
 	}
 	block := readme[start+len("```yaml\n"):]
-	block = block[:strings.Index(block, "```")]
+	end := strings.Index(block, "```")
+	if end < 0 {
+		t.Fatal("README secrets block has no closing ```")
+	}
+	block = block[:end]
 
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(block), 0o600); err != nil {
