@@ -103,6 +103,7 @@ func TestValidateConfig(t *testing.T) {
 		{"unknown type rejected", map[string]ProviderConfig{"v": {Type: "vault", Command: []string{"x"}}}, `unknown type "vault" (want onepassword|exec|file)`},
 		{"invalid scheme rejected", map[string]ProviderConfig{"p": {Type: "exec", Scheme: "my_scheme", Command: []string{"x"}}}, `invalid scheme "my_scheme"`},
 		{"exec without command rejected", map[string]ProviderConfig{"vault": {Scheme: "vault"}}, "type exec needs a command"},
+		{"exec on scheme op without command rejected", map[string]ProviderConfig{"onepassword": {Type: "exec", Scheme: "op"}}, "type exec needs a command"},
 		{"onepassword off scheme op rejected", map[string]ProviderConfig{"p": {Type: "onepassword", Scheme: "vault"}}, `serves only scheme op, not "vault"`},
 		{"duplicate scheme rejected", map[string]ProviderConfig{
 			"a": {Type: "file", Scheme: "f"},

@@ -650,7 +650,10 @@ func NormalizeSecrets(cfg Config) SecretsConfig {
 		out.Providers = make(map[string]ProviderConfig, len(cfg.Secrets.Providers))
 		for name, p := range cfg.Secrets.Providers {
 			p.Scheme = ProviderScheme(name, p)
-			if len(p.Command) == 0 && p.Scheme == "op" {
+			// Only the onepassword kind gets the default `op read` command: an
+			// explicit `type: exec` on scheme op must name its own, or raw and
+			// normalized configs would validate differently.
+			if len(p.Command) == 0 && ProviderKind(p.Type, p.Scheme) == ProviderKindOnePassword {
 				p.Command = append([]string(nil), DefaultResolverCommand...)
 			}
 			out.Providers[name] = p
