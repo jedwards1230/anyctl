@@ -133,7 +133,7 @@ secret classifies as usage (exit 2).
 | `onepassword` (`op://`) | Runs `op read {ref}` by default, or `op item get` for the item idioms. An optional `service_account_token` (exactly one of `file\|value\|env`; a token file must be 0600/0400) is injected as `OP_SERVICE_ACCOUNT_TOKEN` into the subprocess only. `--dry-run` prints the resolved `op` path. |
 | `exec` (`pass://`, `vault://`, any scheme) | Runs a `{ref}`-templated `command` and returns its stdout; `read` idiom only. A `command` is required. `exec.go`. |
 | `file` (`file://`) | Reads the value from an owner-only (0600/0400) file; `read` idiom only. `file.go`. |
-| Kind selection | `type: onepassword\|exec\|file`, inferred from the scheme when omitted (`op` → onepassword, `file` → file, else exec). `manifest.ProviderKinds` is the one list both `ValidateConfig` and `secret.NewRegistry` use; each scheme may have one provider, and `service_account_token` is onepassword-only. `TestValidateConfig`, `TestRegistryBuildsEveryProviderKind`. |
+| Kind selection | `type: onepassword\|exec\|file`, inferred from the scheme when omitted (`op` → onepassword, `file` → file, else exec). `manifest.ProviderKinds` is the one list both `ValidateConfig` and `secret.NewRegistry` use; each scheme may have one provider, `file` may not serve `op`, and `service_account_token` is onepassword-only. `TestValidateConfig`, `TestRegistryBuildsEveryProviderKind`. |
 | Legacy `secret:` block | Permanent alias, normalized into an op provider (`NormalizeSecrets`). |
 
 ### 3.5 Template grammar (`internal/template/template.go`)

@@ -444,6 +444,11 @@ func validateProvider(p ProviderConfig, scheme string) error {
 		if scheme != "op" {
 			return fmt.Errorf("type %s serves only scheme op, not %q", kind, scheme)
 		}
+	case ProviderKindFile:
+		// A file provider on op:// would read every op ref as a local path.
+		if scheme == "op" {
+			return fmt.Errorf("type %s cannot serve scheme op (that is the onepassword provider's)", kind)
+		}
 	case ProviderKindExec:
 		if len(p.Command) == 0 || p.Command[0] == "" {
 			return fmt.Errorf("type exec needs a command, e.g. [\"pass\", \"show\", \"{ref}\"]")
