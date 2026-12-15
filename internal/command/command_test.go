@@ -32,6 +32,7 @@ func TestFromManifestCarriesUI(t *testing.T) {
 	got := cmds["list"]
 	if got == nil {
 		t.Fatal("command \"list\" missing")
+		return // ends the nil branch for staticcheck SA5011
 	}
 	if !reflect.DeepEqual(got.UI, ui) {
 		t.Errorf("UI = %+v, want %+v", got.UI, ui)
@@ -40,6 +41,7 @@ func TestFromManifestCarriesUI(t *testing.T) {
 	other := cmds["other"]
 	if other == nil {
 		t.Fatal("command \"other\" missing")
+		return // ends the nil branch for staticcheck SA5011
 	}
 	if !other.UI.IsZero() {
 		t.Errorf("command with no ui: block should carry the zero value, got %+v", other.UI)

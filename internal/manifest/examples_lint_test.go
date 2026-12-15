@@ -38,6 +38,7 @@ func TestExamplesLoadAndValidate(t *testing.T) {
 	}
 	if loaded == nil {
 		t.Fatal("Load returned nil Loaded")
+		return // ends the nil branch for staticcheck SA5011
 	}
 
 	// The loaded config itself must validate (Load already checks this, but the
