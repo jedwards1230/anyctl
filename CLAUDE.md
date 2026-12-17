@@ -30,7 +30,8 @@ two manifest-opt-in, fail-closed gates: a step the manifest marks `confirm:`
 `deny:` rules (refuse a request whose method + normalized path match a glob,
 before anything is sent; exit 7, MCP class `denied`; matcher and normalization in
 `internal/pathdeny`, compiled by `manifest.CompileDeny`, applied by
-`engine.checkDeny` in `executeHTTP` and pipeline `runStep`). It otherwise does
+`engine.checkDeny` in `executeHTTP` and pipeline `runStep`, and to every redirect
+hop via `engine.denyRedirectCheck` → `transport.HTTPRequest.CheckRedirect`). It otherwise does
 exactly what the manifest says. Guardrails belong in the consuming layer (an
 agent-host pre-call hook), not baked into the tool. Don't add built-in
 safety/policy logic here — a new gate must be something a manifest opts into.

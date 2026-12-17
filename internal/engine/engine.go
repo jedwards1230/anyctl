@@ -234,6 +234,7 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 		Verbose:          verbose,
 		Redact:           scrubFromEnv(tmplEnv),
 		MaxResponseBytes: req.Config.Defaults.MaxResponseBytes,
+		CheckRedirect:    denyRedirectCheck(svc, base),
 	}
 
 	pg := cmd.Pagination

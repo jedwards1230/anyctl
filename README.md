@@ -134,7 +134,11 @@ of a rule's `paths` is refused **before anything is sent**. The refusal applies
 to every request the service makes: generic verbs, named commands (including a
 templated path such as `/{arg.0}` that expands to a denied one), and each
 `steps:` request in a pipeline. A pipeline's `on_error:` fallback never runs
-for a refused step. The CLI and the MCP server behave the same way:
+for a refused step. Every redirect hop is checked too, under the hop's own
+method: a 3xx from an allowed path that points at a denied one is refused before
+the redirect is followed. A hop is matched by its full path and, when it stays
+on the `base_url` host under the `base_url` path prefix, by its path relative to
+that prefix. The CLI and the MCP server behave the same way:
 
 - The CLI exits **7** with `request denied by manifest deny rule: GET /Auth/Keys
   matches "/Auth/Keys/**" (nothing was sent): returns every API key's secret`.
@@ -182,13 +186,22 @@ call with exit 2; anyctl never treats it as "allow". `deny:` applies to the
 `http` transport only; it is rejected on a `jsonrpc-ws` service.
 
 **Scope.** A deny rule is a guardrail for what anyctl's callers, usually MCP
-agents, can request. It does not protect against anyone who can edit the
-config dir: a local `services/` override can replace the manifest. Two kinds of
-request are outside the rules: the OAuth2 token request (to `token_url`) and the
-`doctor` reachability probe, since neither is a request to a service path.
-anyctl versions released before deny rules existed treat `deny:` as an unknown
-key. They print a warning and ignore it, and `lint` / `catalog add` reject the
-manifest. Upgrade the binary before relying on a deny rule.
+agents, can request, redirect hops included. It does not protect against anyone
+who can edit the config dir: a local `services/` override can replace the
+manifest. Two kinds of request are outside the rules: the OAuth2 token request
+(to `token_url`) and the `doctor` reachability probe, since neither is a request
+to a service path.
+
+**Redirect credentials.** This applies whether or not a service has deny rules.
+A redirect to a different host (host and port) drops the request's credentials:
+the auth header and any header carrying a resolved secret, such as a
+`header-key` strategy's `X-Api-Key`. Go's HTTP client drops only `Authorization`
+and cookies on its own.
+
+**Older binaries.** anyctl versions released before deny rules existed treat
+`deny:` as an unknown key. They print a warning and ignore it, and `lint` /
+`catalog add` reject the manifest. Upgrade the binary before relying on a deny
+rule.
 
 ### Templates and encoding
 

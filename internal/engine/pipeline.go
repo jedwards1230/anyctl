@@ -255,6 +255,7 @@ func runStep(
 		Verbose:          verbose,
 		Redact:           scrubFromEnv(stepEnv),
 		MaxResponseBytes: req.Config.Defaults.MaxResponseBytes,
+		CheckRedirect:    denyRedirectCheck(svc, base),
 	}
 
 	respBody, respHeaders, err := transport.DoHTTPWithHeaders(httpReq)

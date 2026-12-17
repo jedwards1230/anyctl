@@ -157,3 +157,69 @@ func TestDenyRulesMalformedFailsClosed(t *testing.T) {
 		t.Fatalf("server hit %d times, want 0", hits.Load())
 	}
 }
+
+// TestDenyRulesRedirect proves deny: rules apply to every redirect hop, not
+// just the first request: a 3xx from an allowed path to a denied one (in any
+// spelling the matcher normalizes) exits 7 and the denied path records zero
+// hits; a 307 keeps POST so a write redirect is vetted under its real method; a
+// redirect between allowed paths still succeeds; and with a base_url under a
+// path prefix the hop is matched relative to that prefix.
+func TestDenyRulesRedirect(t *testing.T) {
+	cases := []struct {
+		name     string
+		prefix   string // base_url path prefix
+		method   string // generic verb
+		location string // redirect target for /start (prefix added by the server)
+		status   int
+		wantCode int
+	}{
+		{name: "302 to denied", method: "get", location: "/Auth/Keys", status: http.StatusFound, wantCode: agentsafety.ExitDenied},
+		{name: "302 to lowercase denied", method: "get", location: "/auth/keys", status: http.StatusFound, wantCode: agentsafety.ExitDenied},
+		{name: "302 to encoded denied", method: "get", location: "/Auth%2FKeys", status: http.StatusFound, wantCode: agentsafety.ExitDenied},
+		{name: "302 to double-encoded denied", method: "get", location: "/AUTH%252fkeys/", status: http.StatusFound, wantCode: agentsafety.ExitDenied},
+		{name: "302 to denied under prefix", prefix: "/jf", method: "get", location: "/jf/Auth/Keys", status: http.StatusFound, wantCode: agentsafety.ExitDenied},
+		{name: "307 keeps POST to denied", method: "post", location: "/System/Restart", status: http.StatusTemporaryRedirect, wantCode: agentsafety.ExitDenied},
+		{name: "302 allowed to allowed", method: "get", location: "/System/Info", status: http.StatusFound, wantCode: agentsafety.ExitOK},
+		{name: "302 allowed under prefix", prefix: "/jf", method: "get", location: "/jf/System/Info", status: http.StatusFound, wantCode: agentsafety.ExitOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var deniedHits, targetHits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p := strings.ToLower(r.URL.Path)
+				switch {
+				case strings.HasSuffix(p, "/start"):
+					w.Header().Set("Location", tc.location)
+					w.WriteHeader(tc.status)
+				case strings.Contains(p, "auth") || strings.Contains(p, "restart"):
+					deniedHits.Add(1)
+					_, _ = w.Write([]byte(`{"secret":"leaked"}`))
+				default:
+					targetHits.Add(1)
+					_, _ = w.Write([]byte(`{"ok":true}`))
+				}
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			writeService(t, dir, "jellyfin", denyManifest)
+			bindBaseURL(t, dir, "jellyfin", srv.URL+tc.prefix)
+			t.Setenv("ANYCTL_CONFIG_DIR", dir)
+
+			var out, errb bytes.Buffer
+			code := Run([]string{"svc", "jellyfin", tc.method, "/start"}, &out, &errb)
+			if code != tc.wantCode {
+				t.Fatalf("exit = %d, want %d (stdout %q, stderr %q)", code, tc.wantCode, out.String(), errb.String())
+			}
+			if deniedHits.Load() != 0 {
+				t.Fatalf("denied path reached the server %d times", deniedHits.Load())
+			}
+			if tc.wantCode == agentsafety.ExitDenied && !strings.Contains(errb.String(), "denied by manifest deny rule") {
+				t.Fatalf("stderr = %q, want the deny refusal", errb.String())
+			}
+			if tc.wantCode == agentsafety.ExitOK && targetHits.Load() != 1 {
+				t.Fatalf("allowed redirect target hits = %d, want 1", targetHits.Load())
+			}
+		})
+	}
+}
