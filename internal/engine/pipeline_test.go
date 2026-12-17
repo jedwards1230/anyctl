@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/jedwards1230/anyctl/internal/command"
 	"github.com/jedwards1230/anyctl/internal/manifest"
 	"github.com/jedwards1230/anyctl/internal/output"
+	"github.com/jedwards1230/anyctl/internal/pathdeny"
 )
 
 // newPipelineSvc builds a minimal service pointing at baseURL, with the given
@@ -727,5 +729,75 @@ func TestPipelineExtractAltAndPipe(t *testing.T) {
 	}
 	if _, leaked := m["version"]; leaked {
 		t.Error("pre-rename 'version' key in output: filter applied twice")
+	}
+}
+
+// TestPipelineDenyBypassesOnError proves a deny-rule refusal aborts the
+// pipeline even when the step declares on_error: a policy refusal is not a
+// runtime failure for a fallback to paper over. A denied on_error step aborts
+// too. Neither denied request reaches the server.
+func TestPipelineDenyBypassesOnError(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	deny := []manifest.DenyRule{{Methods: []string{"POST"}, Paths: []string{"/System/*"}, Reason: "no restarts"}}
+	cases := []struct {
+		name  string
+		steps []manifest.Step
+	}{
+		{
+			name: "denied step with on_error",
+			steps: []manifest.Step{{
+				ID: "restart", Method: "POST", Path: "/System/{what}",
+				OnError: &manifest.Step{ID: "fallback", Method: "GET", Path: "/ok"},
+			}},
+		},
+		{
+			name: "denied on_error step",
+			steps: []manifest.Step{{
+				ID: "first", Method: "GET", Path: "/fail",
+				OnError: &manifest.Step{ID: "fallback", Method: "POST", Path: "/System/Shutdown"},
+			}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			paths = nil
+			svc := newPipelineSvc(srv.URL, map[string]manifest.Command{"flow": {Steps: tc.steps}})
+			svc.Vars = map[string]string{"what": "Restart"}
+			svc.Deny = deny
+			_, err := Execute(context.Background(), newPipelineReq(svc, "flow", Flags{}), io.Discard)
+			var denied *pathdeny.DeniedError
+			if !errors.As(err, &denied) || denied.Reason != "no restarts" {
+				t.Fatalf("Execute err = %v, want a *pathdeny.DeniedError with the rule's reason", err)
+			}
+			for _, p := range paths {
+				if strings.HasPrefix(p, "POST /System/") {
+					t.Fatalf("denied request reached the server: %v", paths)
+				}
+			}
+		})
+	}
+}
+
+// TestCheckDenyMalformedIsConfigError proves a deny block that slipped past
+// lint fails closed at execute time as a *manifest.ConfigError (exit 2).
+func TestCheckDenyMalformedIsConfigError(t *testing.T) {
+	svc := &manifest.Service{Name: "x", Deny: []manifest.DenyRule{{Paths: []string{"no-slash"}}}}
+	err := checkDeny(svc, "GET", "/anything")
+	var cfg *manifest.ConfigError
+	if !errors.As(err, &cfg) || !isDenyRefusal(err) {
+		t.Fatalf("checkDeny err = %v (%T), want a deny *manifest.ConfigError", err, err)
+	}
+	if checkDeny(&manifest.Service{Name: "x"}, "GET", "/a") != nil {
+		t.Fatal("no deny rules must allow")
 	}
 }

@@ -112,6 +112,84 @@ annotations:
   tags: [media, critical]
 ```
 
+### Deny rules
+
+A manifest can refuse specific request paths while leaving the rest of the
+service open, including its generic verbs. Jellyfin is the motivating case:
+`get` should stay available to agents, but `GET /Auth/Keys` returns every API
+key's secret.
+
+```yaml
+name: jellyfin
+deny:
+  - methods: [GET]                 # omitted, empty or ["*"] = every method
+    paths: ["/Auth/Keys/**"]       # /Auth/Keys and everything below it
+    reason: returns every API key's secret
+  - methods: [POST]
+    paths: [/System/Restart, /System/Shutdown]
+```
+
+A request whose method is listed (case-insensitive) and whose path matches any
+of a rule's `paths` is refused **before anything is sent**. The refusal applies
+to every request the service makes: generic verbs, named commands (including a
+templated path such as `/{arg.0}` that expands to a denied one), and each
+`steps:` request in a pipeline. A pipeline's `on_error:` fallback never runs
+for a refused step. The CLI and the MCP server behave the same way:
+
+- The CLI exits **7** with `request denied by manifest deny rule: GET /Auth/Keys
+  matches "/Auth/Keys/**" (nothing was sent): returns every API key's secret`.
+- An MCP tool call returns an error result with structured class `denied` and
+  the same message.
+- `--dry-run` (and the MCP `dry_run` argument) reports the same refusal and
+  exit code. For a pipeline, `--dry-run` checks each step whose path has no
+  template tokens; a templated step path is checked when the step runs.
+
+**What is matched.** The rule matches the request path relative to `base_url`,
+after template substitution. Before matching, anyctl normalizes the path so
+that alternate spellings of a denied path still match:
+
+- the query string and fragment are dropped;
+- percent-encoding is decoded, repeatedly (`%2F`, `%2e%2e` and a double-encoded
+  `%252F` all decode);
+- a backslash counts as a slash;
+- duplicate slashes collapse, `.` and `..` segments resolve (`..` stops at the
+  root), and a trailing slash is removed.
+
+**Globs.** Patterns are written in that normalized form: a leading `/`, no
+trailing slash, and no empty, `.` or `..` segments. They are matched one segment
+at a time:
+
+| Pattern | Matches |
+|---|---|
+| `/Auth/Keys` | exactly `/Auth/Keys` |
+| `/Items/*` | one segment below `/Items` (`/Items/42`), not `/Items` or `/Items/42/x` |
+| `/Items/*.json` | `*` also works inside a segment |
+| `/Auth/Keys/**` | `/Auth/Keys` and everything below it |
+| `/**` | every path |
+
+A pattern may not contain `?`, `#`, `%`, `\` or `{}`. Matching runs on the
+decoded path without its query string, so a pattern with any of those could
+never match, and `anyctl lint` rejects it.
+
+**Case.** By default a path matches case-insensitively. Many backends, including
+ASP.NET apps such as Jellyfin and the *arr family, route case-insensitively, so
+a case-sensitive rule could be bypassed by asking for `/auth/keys`. Set
+`case_sensitive: true` on a rule to match exact case.
+
+**Validation.** `anyctl lint`, `catalog validate` and `catalog add` check the
+block's shape and every glob. A malformed rule found at call time fails the
+call with exit 2; anyctl never treats it as "allow". `deny:` applies to the
+`http` transport only; it is rejected on a `jsonrpc-ws` service.
+
+**Scope.** A deny rule is a guardrail for what anyctl's callers, usually MCP
+agents, can request. It does not protect against anyone who can edit the
+config dir: a local `services/` override can replace the manifest. Two kinds of
+request are outside the rules: the OAuth2 token request (to `token_url`) and the
+`doctor` reachability probe, since neither is a request to a service path.
+anyctl versions released before deny rules existed treat `deny:` as an unknown
+key. They print a warning and ignore it, and `lint` / `catalog add` reject the
+manifest. Upgrade the binary before relying on a deny rule.
+
 ### Templates and encoding
 
 Request fields (`path`, `query`, `headers`, `body`, `params`, auth values) take
@@ -353,8 +431,10 @@ them; a bespoke one is a few edits in
   `spec:`. A command can also declare `steps:` for composed pipelines
   (extract → feed the next request, with `when:`/`confirm:`/`on_error:`).
 - **Unopinionated executor.** The binary gates nothing — it does exactly what the
-  manifest says — **except** a step explicitly marked `confirm:`, which aborts
-  unless `--yes` clears it. Guardrails belong in the consuming layer, not the tool.
+  manifest says — **except** what a manifest itself opts into: a step marked
+  `confirm:` (aborts unless `--yes` clears it) and [`deny:` rules](#deny-rules)
+  (refuse matching request paths, exit 7). Other guardrails belong in the
+  consuming layer, not the tool.
 - **Unix-native.** Secrets never touch argv; manifests are re-read per call.
 
 ## Observability

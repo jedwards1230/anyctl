@@ -6,12 +6,13 @@ import (
 	"testing"
 
 	"github.com/jedwards1230/anyctl/internal/manifest"
+	"github.com/jedwards1230/anyctl/internal/pathdeny"
 	"github.com/jedwards1230/anyctl/internal/secret"
 	"github.com/jedwards1230/anyctl/internal/transport"
 )
 
 // TestClassifyExitCodes pins the documented exit-code contract (plan §11):
-// 0 ok, 2 usage, 3 auth, 4 HTTP≥400, 5 network, 6 decode, 1 general.
+// 0 ok, 2 usage, 3 auth, 4 HTTP≥400, 5 network, 6 decode, 7 denied, 1 general.
 func TestClassifyExitCodes(t *testing.T) {
 	tests := []struct {
 		name string
@@ -29,6 +30,8 @@ func TestClassifyExitCodes(t *testing.T) {
 		{"secret-config", &secret.ConfigError{Err: errors.New("bad source")}, ExitUsage},
 		{"manifest-config", &manifest.ConfigError{Err: errors.New("bad config")}, ExitUsage},
 		{"manifest-decode", &manifest.DecodeError{Err: errors.New("bad body")}, ExitDecode},
+		{"denied", &pathdeny.DeniedError{Method: "GET", Path: "/a"}, ExitDenied},
+		{"denied-wrapped", fmt.Errorf("step s: %w", &pathdeny.DeniedError{Method: "GET", Path: "/a"}), ExitDenied},
 		{"general", errors.New("other"), ExitGeneral},
 	}
 	for _, tt := range tests {
@@ -61,6 +64,7 @@ func TestClassName(t *testing.T) {
 		{ExitHTTP, "http"},
 		{ExitNetwork, "network"},
 		{ExitDecode, "decode"},
+		{ExitDenied, "denied"},
 		{ExitGeneral, "error"},
 		{999, "error"},
 	}

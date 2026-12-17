@@ -256,6 +256,48 @@ func TestSchemaAndValidateAgree(t *testing.T) {
 				"secrets:\n  api_key:\n    env: Y_API_KEY\ncommands:\n  list:\n    method: GET\n    path: /list\n",
 			wantValid: true,
 		},
+		// deny: rules. The schema's path/method patterns and minItems must
+		// agree with pathdeny.Compile/CompileMethods on these shapes.
+		{
+			name:      "deny valid rule (both accept)",
+			yaml:      "name: x\ndeny:\n  - methods: [GET]\n    paths: [/Auth/Keys, \"/Auth/Keys/**\"]\n    reason: secrets\n    case_sensitive: false\n",
+			wantValid: true,
+		},
+		{
+			name:      "deny without paths (both reject)",
+			yaml:      "name: x\ndeny:\n  - methods: [GET]\n",
+			wantValid: false,
+		},
+		{
+			name:      "deny empty paths (both reject)",
+			yaml:      "name: x\ndeny:\n  - paths: []\n",
+			wantValid: false,
+		},
+		{
+			name:      "deny relative path (both reject)",
+			yaml:      "name: x\ndeny:\n  - paths: [Auth/Keys]\n",
+			wantValid: false,
+		},
+		{
+			name:      "deny path with query (both reject)",
+			yaml:      "name: x\ndeny:\n  - paths: [\"/Auth/Keys?x=1\"]\n",
+			wantValid: false,
+		},
+		{
+			name:      "deny path with percent-escape (both reject)",
+			yaml:      "name: x\ndeny:\n  - paths: [\"/Auth%2FKeys\"]\n",
+			wantValid: false,
+		},
+		{
+			name:      "deny bad method (both reject)",
+			yaml:      "name: x\ndeny:\n  - methods: [\"GE T\"]\n    paths: [/a]\n",
+			wantValid: false,
+		},
+		{
+			name:      "deny unknown rule key (both reject)",
+			yaml:      "name: x\ndeny:\n  - paths: [/a]\n    verbs: [get]\n",
+			wantValid: false,
+		},
 		// Empty-string conditional auth fields: validateAuth rejects an empty
 		// required field, and the schema's minLength:1 (inside the then-clause)
 		// must agree. These lock the minLength against drift.

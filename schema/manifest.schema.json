@@ -49,6 +49,11 @@
     },
     "spec_filter": { "$ref": "#/definitions/specFilter" },
     "path_rules": { "$ref": "#/definitions/pathRules" },
+    "deny": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/denyRule" },
+      "description": "Request paths anyctl refuses to send for this service (http transport only). A request whose method and normalized path match a rule is refused before it is sent, on the CLI and the MCP server alike, for generic verbs, named commands and pipeline steps (exit 7, MCP class \"denied\")."
+    },
     "pagination": { "$ref": "#/definitions/pagination" },
     "output": { "$ref": "#/definitions/output" },
     "commands": {
@@ -214,6 +219,33 @@
           "type": "string",
           "enum": ["", "before-query"],
           "description": "before-query appends '/' to the path before the '?query'."
+        }
+      }
+    },
+    "denyRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paths"],
+      "description": "One deny rule. Matching runs on the request path relative to base_url after template expansion, with the query string dropped, percent-encoding decoded, backslashes treated as slashes, duplicate slashes, . and .. resolved, and the trailing slash removed.",
+      "properties": {
+        "methods": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(\\*|[A-Za-z]+)$" },
+          "description": "HTTP methods the rule applies to (case-insensitive). Omitted, empty or [\"*\"] = every method."
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^/[^?#%\\\\{}]*$" },
+          "description": "Path globs in normalized form: a leading /, no empty, . or .. segments, no trailing slash. * matches within one segment; a segment of exactly ** matches zero or more segments (/Auth/Keys/** covers /Auth/Keys and everything below it)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the path is denied; included in the refusal message."
+        },
+        "case_sensitive": {
+          "type": "boolean",
+          "description": "Match the path case-sensitively. Default false: many backends (ASP.NET, so Jellyfin and the *arr apps) route case-insensitively, so a case-sensitive deny could be bypassed by changing case."
         }
       }
     },

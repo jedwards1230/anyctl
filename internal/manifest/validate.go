@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jedwards1230/anyctl/internal/filter"
+	"github.com/jedwards1230/anyctl/internal/pathdeny"
 	"github.com/jedwards1230/anyctl/internal/template"
 )
 
@@ -112,12 +113,48 @@ func validate(s *Service) error {
 			return fmt.Errorf("secret %q: unknown idiom %q (want read|item-get|item-json)", name, sec.Idiom)
 		}
 	}
+	if _, err := CompileDeny(s); err != nil {
+		return err
+	}
 	for id, c := range s.Commands {
 		if err := validateCommand(id, c, s); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// CompileDeny validates and compiles a service's deny: rules. It is the single
+// check shared by Validate (lint, catalog validate/add) and the engine, so a
+// malformed rule can never be skipped at execute time — it fails closed.
+// deny: is http-only: a jsonrpc-ws service has no request paths to match.
+func CompileDeny(s *Service) ([]pathdeny.Rule, error) {
+	if len(s.Deny) == 0 {
+		return nil, nil
+	}
+	if transportOf(s.Transport) != "http" {
+		return nil, fmt.Errorf("deny: is only supported on the http transport (service uses %q)", s.Transport)
+	}
+	rules := make([]pathdeny.Rule, 0, len(s.Deny))
+	for i, r := range s.Deny {
+		if len(r.Paths) == 0 {
+			return nil, fmt.Errorf("deny[%d]: paths must list at least one path pattern", i)
+		}
+		methods, err := pathdeny.CompileMethods(r.Methods)
+		if err != nil {
+			return nil, fmt.Errorf("deny[%d]: %w", i, err)
+		}
+		pats := make([]pathdeny.Pattern, 0, len(r.Paths))
+		for _, raw := range r.Paths {
+			p, err := pathdeny.Compile(raw)
+			if err != nil {
+				return nil, fmt.Errorf("deny[%d]: %w", i, err)
+			}
+			pats = append(pats, p)
+		}
+		rules = append(rules, pathdeny.Rule{Methods: methods, Patterns: pats, Reason: r.Reason, CaseSensitive: r.CaseSensitive})
+	}
+	return rules, nil
 }
 
 // ValidateComplete checks that a service is fully specified to execute — run it

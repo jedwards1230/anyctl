@@ -11,6 +11,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/jedwards1230/anyctl/internal/filter"
 	"github.com/jedwards1230/anyctl/internal/manifest"
 	"github.com/jedwards1230/anyctl/internal/output"
+	"github.com/jedwards1230/anyctl/internal/pathdeny"
 	"github.com/jedwards1230/anyctl/internal/secret"
 	"github.com/jedwards1230/anyctl/internal/template"
 	"github.com/jedwards1230/anyctl/internal/transport"
@@ -113,6 +115,11 @@ func executePipeline(
 		// Execute the step's HTTP request.
 		stepErr := runStep(ctx, req, svc, step, ep, stepEnv, accVars, stderr)
 		if stepErr != nil {
+			// A deny-rule refusal (or a malformed deny block) is policy, not a
+			// runtime failure: on_error must not turn it into a silent continue.
+			if isDenyRefusal(stepErr) {
+				return nil, fmt.Errorf("step %s: %w", stepID, stepErr)
+			}
 			if step.OnError != nil {
 				// Execute the on_error step then continue the pipeline.
 				onErrEnv := template.Env{
@@ -130,6 +137,9 @@ func executePipeline(
 					return nil, fmt.Errorf("step %s: %w", stepID, stepErr)
 				}
 				if err := runStep(ctx, req, svc, *step.OnError, onErrEp, onErrEnv, accVars, stderr); err != nil {
+					if isDenyRefusal(err) {
+						return nil, fmt.Errorf("step %s: on_error: %w", stepID, err)
+					}
 					_, _ = fmt.Fprintf(stderr, "%s: on_error step %q failed: %v (continuing)\n", brand.Name, stepID, err)
 				}
 				continue
@@ -177,6 +187,13 @@ func runStep(
 	if err != nil {
 		return fmt.Errorf("expand path: %w", err)
 	}
+	method := step.Method
+	if method == "" {
+		method = "GET"
+	}
+	if err := checkDeny(svc, method, path); err != nil {
+		return err
+	}
 	url := joinURL(base, path)
 
 	if step.Query != "" {
@@ -219,11 +236,6 @@ func runStep(
 		authSpec = *ep.Auth
 	}
 	applier := auth.New(authSpec, stepEnv)
-
-	method := step.Method
-	if method == "" {
-		method = "GET"
-	}
 
 	var verbose io.Writer
 	if req.Flags.Verbose {
@@ -284,6 +296,18 @@ func runStep(
 	return nil
 }
 
+// isDenyRefusal reports whether err is a deny-rule refusal or a deny-rule
+// config error — both of which must abort a pipeline rather than trigger its
+// on_error fallback.
+func isDenyRefusal(err error) bool {
+	var denied *pathdeny.DeniedError
+	if errors.As(err, &denied) {
+		return true
+	}
+	var bad *denyConfigError
+	return errors.As(err, &bad)
+}
+
 // resolveStepEndpoint resolves a step's named endpoint, defaulting to the
 // service's base URL and auth when step.Endpoint is empty.
 func resolveStepEndpoint(svc *manifest.Service, step manifest.Step) (resolvedEndpoint, error) {
@@ -325,6 +349,15 @@ func dryRunPipeline(svc *manifest.Service, cmd *command.Command) (*Result, error
 		baseURL := ep.BaseURL
 		if baseURL == "" {
 			baseURL = svc.BaseURL
+		}
+
+		// A step path with no template tokens is fully known without running
+		// the pipeline, so --dry-run can report its refusal; a templated path
+		// is checked when the step executes (its vars come from earlier steps).
+		if !strings.ContainsAny(step.Path, "{}") {
+			if err := checkDeny(svc, method, step.Path); err != nil {
+				return nil, fmt.Errorf("step %s: %w", stepID, err)
+			}
 		}
 
 		_, _ = fmt.Fprintf(&b, "  step %s: %s %s%s\n", stepID, strings.ToUpper(method), baseURL, step.Path)
