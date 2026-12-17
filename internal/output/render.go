@@ -35,6 +35,15 @@ func Render(body []byte, out manifest.Output, opts Options, w io.Writer) error {
 		return err
 	}
 
+	// An empty (or whitespace-only) success body — e.g. HTTP 204 No Content, the
+	// common reply to a write — carries no document to decode or filter. It is a
+	// success, not a decode error: render it as JSON null (an empty line in
+	// scalar mode) and skip the filter, so a command's default filter that
+	// assumes a document shape (`.records[]`) cannot fail on it.
+	if IsEmptyBody(body) {
+		return renderValue(nil, mode, w)
+	}
+
 	filterExpr := firstNonEmpty(opts.Filter, out.DefaultFilter, ".")
 
 	// Decode the response body. XML responses are decoded to a map[string]any
@@ -92,7 +101,9 @@ func Render(body []byte, out manifest.Output, opts Options, w io.Writer) error {
 // non-scalar mode is an error, matching Render; scalar mode falls back to the
 // trimmed raw string like Render's scalar fallback. The jq iterator's results
 // are collected into a single value (one result) or a slice (more than one) —
-// matching what Render writes line-by-line — and zero results yield nil.
+// matching what Render writes line-by-line — and zero results yield nil. An
+// empty (or whitespace-only) body yields nil without running the filter, the
+// value Render prints as `null`.
 func Filtered(body []byte, out manifest.Output, opts Options) (any, error) {
 	mode := firstNonEmpty(opts.Mode, out.Mode, opts.DefaultMode, "json")
 	if opts.Raw || mode == "raw" {
@@ -101,6 +112,9 @@ func Filtered(body []byte, out manifest.Output, opts Options) (any, error) {
 			return strings.TrimRight(string(body), "\n"), nil
 		}
 		return v, nil
+	}
+	if IsEmptyBody(body) {
+		return nil, nil
 	}
 
 	filterExpr := firstNonEmpty(opts.Filter, out.DefaultFilter, ".")
@@ -149,6 +163,13 @@ func Filtered(body []byte, out manifest.Output, opts Options) (any, error) {
 	default:
 		return results, nil
 	}
+}
+
+// IsEmptyBody reports whether a response body is empty or whitespace-only — a
+// success with no document, such as HTTP 204 No Content. Callers treat it as a
+// JSON null rather than a decode failure.
+func IsEmptyBody(body []byte) bool {
+	return len(bytes.TrimSpace(body)) == 0
 }
 
 // DecodeXML parses XML into a map[string]any tree that gojq filters can

@@ -269,12 +269,16 @@ func runStep(
 	if codec == "" {
 		codec = ep.Codec.Response
 	}
-	if codec == "xml" {
+	switch {
+	case output.IsEmptyBody(respBody):
+		// An empty success body (e.g. 204 No Content from a write step) has no
+		// document: extract expressions see null instead of failing the step.
+	case codec == "xml":
 		decoded, err = output.DecodeXML(respBody)
 		if err != nil {
 			return fmt.Errorf("decode xml: %w", err)
 		}
-	} else {
+	default:
 		if err := json.Unmarshal(respBody, &decoded); err != nil {
 			return fmt.Errorf("decode json: %w", err)
 		}

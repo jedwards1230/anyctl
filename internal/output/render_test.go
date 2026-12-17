@@ -315,3 +315,65 @@ func TestFilteredXML(t *testing.T) {
 		t.Fatalf("got %#v, want %q", got, "myhost")
 	}
 }
+
+// TestRenderEmptyBody proves an empty or whitespace-only success body (e.g. HTTP
+// 204 No Content) renders as a success instead of a decode error, in every mode
+// and codec, and that a filter which assumes a document shape is never run
+// against it. A malformed non-empty body still errors.
+func TestRenderEmptyBody(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		out     manifest.Output
+		opts    Options
+		want    string
+		wantErr string
+	}{
+		{name: "empty json", body: "", want: "null\n"},
+		{name: "whitespace json", body: " \n\t\r\n", want: "null\n"},
+		{name: "empty with default filter", body: "", out: manifest.Output{DefaultFilter: ".records[] | .id"}, want: "null\n"},
+		{name: "empty with explicit filter", body: "", opts: Options{Filter: ".[] | .name"}, want: "null\n"},
+		{name: "empty scalar", body: "", opts: Options{Mode: "scalar"}, want: "\n"},
+		{name: "empty raw", body: "", opts: Options{Raw: true}, want: ""},
+		{name: "empty xml codec", body: "\n", opts: Options{ResponseCodec: "xml"}, want: "null\n"},
+		{name: "valid json still filtered", body: `{"a":1}`, out: manifest.Output{DefaultFilter: ".a"}, want: "1\n"},
+		{name: "malformed json still errors", body: `{"a":`, wantErr: "decode response as JSON"},
+		{name: "malformed xml still errors", body: `<a>`, opts: Options{ResponseCodec: "xml"}, wantErr: "decode response as XML"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var b strings.Builder
+			err := Render([]byte(tc.body), tc.out, tc.opts, &b)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Render err = %v, want containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Render err = %v, want nil", err)
+			}
+			if b.String() != tc.want {
+				t.Fatalf("Render = %q, want %q", b.String(), tc.want)
+			}
+		})
+	}
+}
+
+// TestFilteredEmptyBody proves Filtered (the MCP StructuredContent path) agrees
+// with Render: an empty or whitespace-only body yields nil with no error, even
+// under a filter that would fail on null.
+func TestFilteredEmptyBody(t *testing.T) {
+	for _, body := range []string{"", "  \n"} {
+		v, err := Filtered([]byte(body), manifest.Output{DefaultFilter: ".records[]"}, Options{})
+		if err != nil {
+			t.Fatalf("Filtered(%q) err = %v, want nil", body, err)
+		}
+		if v != nil {
+			t.Fatalf("Filtered(%q) = %#v, want nil", body, v)
+		}
+	}
+	if _, err := Filtered([]byte(`{"a":`), manifest.Output{}, Options{}); err == nil {
+		t.Fatal("Filtered(malformed) err = nil, want decode error")
+	}
+}

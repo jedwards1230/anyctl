@@ -348,3 +348,58 @@ commands:
 		t.Fatalf("server hit %d times, want 1 (env override must beat the profile base_url)", hits.Load())
 	}
 }
+
+// TestDispatchEmptySuccessBody drives the CLI end-to-end against an upstream
+// that answers with each status/body combination, proving an empty 2xx (204, or
+// a 200 with an empty or whitespace-only body) exits 0 and prints null even
+// under a default filter that assumes a document, while a non-2xx and a
+// malformed non-empty body still fail with their usual exit codes.
+func TestDispatchEmptySuccessBody(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		wantCode int
+		wantOut  string
+	}{
+		{name: "204 no content", status: http.StatusNoContent, wantCode: agentsafety.ExitOK, wantOut: "null\n"},
+		{name: "200 empty", status: http.StatusOK, wantCode: agentsafety.ExitOK, wantOut: "null\n"},
+		{name: "200 whitespace", status: http.StatusOK, body: " \n\t\n", wantCode: agentsafety.ExitOK, wantOut: "null\n"},
+		{name: "200 valid", status: http.StatusOK, body: `{"records":[{"id":7}]}`, wantCode: agentsafety.ExitOK, wantOut: "7\n"},
+		{name: "200 malformed", status: http.StatusOK, body: `{"records":`, wantCode: agentsafety.ExitDecode},
+		{name: "404 empty", status: http.StatusNotFound, wantCode: agentsafety.ExitHTTP},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			writeService(t, dir, "jellyfin", `
+name: jellyfin
+auth:
+  strategy: none
+commands:
+  refresh:
+    method: POST
+    path: /Library/Refresh
+    output:
+      filter: .records[] | .id
+`)
+			bindBaseURL(t, dir, "jellyfin", srv.URL)
+			t.Setenv("ANYCTL_CONFIG_DIR", dir)
+
+			var out, errb bytes.Buffer
+			code := Run([]string{"svc", "jellyfin", "refresh"}, &out, &errb)
+			if code != tc.wantCode {
+				t.Fatalf("exit = %d, want %d (stdout %q, stderr %q)", code, tc.wantCode, out.String(), errb.String())
+			}
+			if tc.wantOut != "" && out.String() != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", out.String(), tc.wantOut)
+			}
+		})
+	}
+}

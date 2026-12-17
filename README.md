@@ -265,6 +265,13 @@ anyctl schema > manifest.schema.json  # JSON Schema for editor completion/valida
 Service commands live under `svc` (aliased `s`) so a user-defined service can
 never collide with a built-in like `list` or `doctor`.
 
+A success response with an empty (or whitespace-only) body, such as HTTP 204 No
+Content from a write, is a success: in `json` mode anyctl prints `null` (an
+empty line in `scalar` mode, nothing in `raw` mode) and exits 0, without running
+the command's filter, since there is no document to filter. The MCP face returns
+the same `null` text and a `null` structured result. A malformed non-empty body
+still fails with exit 6, and a non-2xx status with exit 4.
+
 ## MCP server
 
 `anyctl mcp` exposes every command as a tool over stdio (default) or
