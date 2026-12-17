@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -36,7 +37,15 @@ type HTTPRequest struct {
 	// (defaultMaxResponseBytes). A larger body fails with a *NetworkError so a
 	// hostile/broken endpoint cannot exhaust memory.
 	MaxResponseBytes int64
+	// CheckRedirect, when non-nil, vets every redirect hop before it is sent:
+	// it gets the hop's method and URL, and a non-nil error stops the redirect
+	// and is returned as-is from the call (the engine uses it to apply manifest
+	// deny: rules to each hop). nil = follow redirects (up to maxRedirects).
+	CheckRedirect func(method string, u *url.URL) error
 }
+
+// maxRedirects matches net/http's default redirect limit.
+const maxRedirects = 10
 
 // defaultMaxResponseBytes caps the response body when a request leaves
 // MaxResponseBytes unset. 64 MiB is generous for typical API JSON and >= the
@@ -116,13 +125,34 @@ func DoHTTPWithHeaders(r HTTPRequest) ([]byte, http.Header, error) {
 		writeVerboseRequest(r.Verbose, req, r.Body, secretHeader, r.Redact)
 	}
 
-	client := &http.Client{Timeout: r.Timeout}
+	// redirectErr carries a CheckRedirect refusal out of client.Do unwrapped,
+	// so its type (e.g. a deny-rule refusal) survives instead of being folded
+	// into a *url.Error / NetworkError.
+	var redirectErr error
+	client := &http.Client{Timeout: r.Timeout, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		if r.CheckRedirect != nil {
+			if err := r.CheckRedirect(next.Method, next.URL); err != nil {
+				redirectErr = err
+				return err
+			}
+		}
+		if !strings.EqualFold(next.URL.Host, via[0].URL.Host) {
+			stripCredentialsCrossHost(next, r)
+		}
+		return nil
+	}}
 	if r.TLSInsecure {
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // opt-in per manifest
 	}
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if redirectErr != nil {
+			return nil, nil, redirectErr
+		}
 		return nil, nil, &NetworkError{err}
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -153,6 +183,32 @@ func DoHTTPWithHeaders(r HTTPRequest) ([]byte, http.Header, error) {
 		}
 	}
 	return body, resp.Header, nil
+}
+
+// stripCredentialsCrossHost removes credentials from a redirect hop that leaves
+// the original host. net/http already drops Authorization, Cookie and
+// WWW-Authenticate there, but copies every other header — including a
+// header-key strategy's custom credential header (X-Api-Key, X-Emby-Token) and
+// any manifest header carrying a resolved secret — so those would leak to the
+// redirect target. Detected secrets are the active auth header plus any header
+// whose value the redactor changes (i.e. contains a resolved secret value).
+func stripCredentialsCrossHost(next *http.Request, r HTTPRequest) {
+	if !r.NoAuth {
+		if h := r.Auth.CredentialHeader(); h != "" {
+			next.Header.Del(h)
+		}
+	}
+	if r.Redact == nil {
+		return
+	}
+	for k, vals := range next.Header {
+		for _, v := range vals {
+			if r.Redact(v) != v {
+				next.Header.Del(k)
+				break
+			}
+		}
+	}
 }
 
 // DoHTTP executes the request and returns the response body, or an *HTTPError on

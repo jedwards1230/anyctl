@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/jedwards1230/anyctl/internal/manifest"
+	"github.com/jedwards1230/anyctl/internal/pathdeny"
 	"github.com/jedwards1230/anyctl/internal/secret"
 	"github.com/jedwards1230/anyctl/internal/transport"
 )
@@ -17,6 +18,8 @@ const (
 	ExitHTTP    = 4
 	ExitNetwork = 5
 	ExitDecode  = 6
+	// ExitDenied: a manifest deny: rule refused the request before it was sent.
+	ExitDenied  = 7
 	ExitGeneral = 1
 )
 
@@ -52,7 +55,10 @@ func Classify(err error) int {
 	var secretCfgErr *secret.ConfigError
 	var manifestCfgErr *manifest.ConfigError
 	var manifestDecErr *manifest.DecodeError
+	var deniedErr *pathdeny.DeniedError
 	switch {
+	case errors.As(err, &deniedErr):
+		return ExitDenied
 	case errors.As(err, &useErr):
 		return ExitUsage
 	case errors.As(err, &secretCfgErr):
@@ -79,7 +85,7 @@ func Classify(err error) int {
 }
 
 // ClassName returns the short symbolic name for an exit code:
-// "ok"/"usage"/"auth"/"http"/"network"/"decode"/"error".
+// "ok"/"usage"/"auth"/"http"/"network"/"decode"/"denied"/"error".
 func ClassName(code int) string {
 	switch code {
 	case ExitOK:
@@ -94,6 +100,8 @@ func ClassName(code int) string {
 		return "network"
 	case ExitDecode:
 		return "decode"
+	case ExitDenied:
+		return "denied"
 	default:
 		return "error"
 	}

@@ -422,3 +422,77 @@ func TestValidateTemplateFilters(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateDeny covers the deny: block's structural checks: a well-formed
+// rule passes and compiles; a malformed glob, an empty paths list, a bad method,
+// and deny: on a jsonrpc-ws service are each rejected as *ConfigError (exit 2).
+func TestValidateDeny(t *testing.T) {
+	ok := []DenyRule{
+		{Methods: []string{"GET"}, Paths: []string{"/Auth/Keys", "/Auth/Keys/**"}, Reason: "returns every API key's secret"},
+		{Methods: []string{"post"}, Paths: []string{"/System/Restart", "/System/Shutdown"}},
+		{Paths: []string{"/Items/*/Download"}},
+		{Methods: []string{"*"}, Paths: []string{"/**"}, CaseSensitive: true},
+	}
+	tests := []struct {
+		name      string
+		transport string
+		deny      []DenyRule
+		wantErr   string
+	}{
+		{name: "no deny block", deny: nil},
+		{name: "valid rules", deny: ok},
+		{name: "empty paths", deny: []DenyRule{{Methods: []string{"GET"}}}, wantErr: "paths must list"},
+		{name: "relative path", deny: []DenyRule{{Paths: []string{"Auth/Keys"}}}, wantErr: "must start with /"},
+		{name: "trailing slash", deny: []DenyRule{{Paths: []string{"/Auth/Keys/"}}}, wantErr: "must not end with /"},
+		{name: "query in pattern", deny: []DenyRule{{Paths: []string{"/Auth/Keys?x=1"}}}, wantErr: "not allowed"},
+		{name: "template braces", deny: []DenyRule{{Paths: []string{"/Users/{id}"}}}, wantErr: "not allowed"},
+		{name: "partial doublestar", deny: []DenyRule{{Paths: []string{"/Auth/Key**"}}}, wantErr: "whole segment"},
+		{name: "dotdot segment", deny: []DenyRule{{Paths: []string{"/a/../b"}}}, wantErr: `".." segment`},
+		{name: "bad method", deny: []DenyRule{{Methods: []string{"GE T"}, Paths: []string{"/a"}}}, wantErr: "not an HTTP method"},
+		{name: "jsonrpc-ws transport", transport: "jsonrpc-ws", deny: []DenyRule{{Paths: []string{"/a"}}}, wantErr: "only supported on the http transport"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &Service{Name: "jf", Transport: tc.transport, Deny: tc.deny}
+			err := Validate(svc)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate err = %v, want nil", err)
+				}
+				rules, cerr := CompileDeny(svc)
+				if cerr != nil || len(rules) != len(tc.deny) {
+					t.Fatalf("CompileDeny = %d rules, %v; want %d", len(rules), cerr, len(tc.deny))
+				}
+				return
+			}
+			var cfgErr *ConfigError
+			if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Validate err = %v (%T), want *ConfigError containing %q", err, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestDenyDecodesFromYAML proves the deny: block round-trips through the strict
+// manifest decoder (closed schema: no unknown-key warning for deny or its fields).
+func TestDenyDecodesFromYAML(t *testing.T) {
+	src := []byte(`name: jellyfin
+deny:
+  - methods: [GET]
+    paths: ["/Auth/Keys", "/Auth/Keys/**"]
+    reason: returns every API key's secret
+  - methods: [POST]
+    paths: [/System/Restart]
+    case_sensitive: true
+`)
+	svc, err := DecodeManifest(src)
+	if err != nil {
+		t.Fatalf("DecodeManifest: %v", err)
+	}
+	if len(svc.Deny) != 2 || svc.Deny[0].Reason != "returns every API key's secret" || !svc.Deny[1].CaseSensitive || svc.Deny[0].Paths[1] != "/Auth/Keys/**" {
+		t.Fatalf("decoded deny = %+v", svc.Deny)
+	}
+	if _, err := ValidatePortableManifest(src); err != nil {
+		t.Fatalf("ValidatePortableManifest: %v", err)
+	}
+}

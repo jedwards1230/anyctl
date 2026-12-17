@@ -34,7 +34,7 @@ Breaking one of these is a defect even if every test passes.
 
 | # | Invariant | Where it holds |
 |---|---|---|
-| P1 | **Unopinionated executor.** The binary runs exactly the request the manifest describes. The only execution gate is a manifest step marked `confirm:`, which aborts unless `--yes/-y` is passed (no prompt). Policy belongs to the consuming layer (agent-host hooks, gateways). `mcp --read-only` and `--service` are operator-chosen *exposure filters* applied when the server starts, not per-call policy. | `internal/engine/pipeline.go` (confirm check); `TestPipelineConfirmDefaultDeny`, `TestPipelineConfirmYesProceeds`; `internal/mcpserver/mcpserver.go` `Options` |
+| P1 | **Unopinionated executor.** The binary runs exactly the request the manifest describes. The only execution gates are ones a manifest opts into: a step marked `confirm:`, which aborts unless `--yes/-y` is passed (no prompt), and `deny:` rules, which refuse a request whose method and normalized path match a glob before it is sent (exit 7). Policy belongs to the consuming layer (agent-host hooks, gateways). `mcp --read-only` and `--service` are operator-chosen *exposure filters* applied when the server starts, not per-call policy. | `internal/engine/pipeline.go` (confirm check); `TestPipelineConfirmDefaultDeny`, `TestPipelineConfirmYesProceeds`; `internal/pathdeny`, `engine.checkDeny`; `TestDenyRulesCLI`, `TestToolCallDenied`; `internal/mcpserver/mcpserver.go` `Options` |
 | P2 | **Manifest/profile split is a trust boundary.** A manifest never carries a service `base_url`, an endpoint `base_url`, or a secret `ref`. Binding happens only in `profile.yaml` or through env overrides (env beats profile). An in-manifest secret `env:` is allowed. This keeps a shared catalog inert. | `validateNoInManifestBinding` in `internal/manifest/validate.go`; `TestValidatePortableManifestRejectsBindings`, `TestCatalogValidateRejectsBinding` |
 | P3 | **Unix-native.** stdout carries data, stderr carries diagnostics, and exit codes are typed. Secrets never appear in argv and are redacted from verbose, dry-run and error output. | Exit taxonomy: `internal/agentsafety/exit.go` (`Classify`, `ClassName`), `TestClassifyExitCodes`; redaction: `internal/agentsafety/scrub.go`, `TestScrubberInURLAndJSON` |
 | P4 | **The template grammar is not a programming language.** It does one level of `{token}` substitution, and an unknown token is an error. jq (gojq) is the only data grammar. | `internal/template/template.go` package doc; `internal/template/template_test.go` |
@@ -104,6 +104,7 @@ Field list and enums: `schema/manifest.schema.json`. Go model:
 | `output` | `default_filter`/`filter` (gojq) and `mode` `json\|raw\|scalar`. Precedence: flag > command > service > `config.defaults.output`. | `internal/command/command.go`, `render.go` |
 | `ui` | Data-only View hints: `view`, `columns`, `primary`, `badges` (`bool`), `sort`, `drilldown`. | `validate.go` `validateUI` |
 | `path_rules.trailing_slash: before-query` | Appends `/` to the path before the query string (non-pipeline commands). | `engine.go` |
+| `deny: [{methods, paths, reason, case_sensitive}]` | Refuses a request (exit 7, MCP class `denied`) whose method is listed (empty/`*` = all) and whose normalized path (query dropped, percent-decoded, `\` as `/`, `//`/`.`/`..`/trailing `/` resolved) matches a glob (`*` within a segment, `**` = any depth). Case-insensitive unless `case_sensitive: true`. Applies to generic verbs, named commands, pipeline steps and every redirect hop (transport `CheckRedirect`); `on_error` never runs for a refused step. http transport only. | `internal/pathdeny`, `engine.go` `checkDeny`, `engine/deny.go` `denyRedirectCheck`, `pipeline.go` `runStep` |
 | `spec` / `spec_filter` | OpenAPI 3.x (libopenapi) → inferred commands. Explicit `commands:` win. Accepts an http(s) URL (cached 24h at `$XDG_CACHE_HOME/anyctl/specs`) or a file path relative to the config dir. A failure falls back to static commands with a warning. | `internal/manifest/spec.go` |
 | `tls_insecure` | Service level, endpoint level, or set by the profile. | `engine.go` |
 | `noauth`, `headers`, `query`, `body` (`@file` or inline), `params` (JSON array, template-tolerant) | Per command. | `engine.go`, `validate.go` |
@@ -277,7 +278,7 @@ and easy to use in different ways."**
   their catalog and edits it directly. The escape hatches are a full local override (L6)
   and `annotations:`.
 - **Growing the template grammar into a language** (P4).
-- **Built-in policy or gating** beyond manifest `confirm:` (P1).
+- **Built-in policy or gating** beyond what a manifest opts into (`confirm:`, `deny:`) (P1).
 
 **Supported today:** single-service multi-step commands such as an "activity" summary or
 add-by-title, using `steps` + `extract` + `vars` (§3.6).

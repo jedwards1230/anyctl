@@ -20,6 +20,7 @@ import (
 	"github.com/jedwards1230/anyctl/internal/command"
 	"github.com/jedwards1230/anyctl/internal/filter"
 	"github.com/jedwards1230/anyctl/internal/manifest"
+	"github.com/jedwards1230/anyctl/internal/pathdeny"
 	"github.com/jedwards1230/anyctl/internal/secret"
 	"github.com/jedwards1230/anyctl/internal/template"
 	"github.com/jedwards1230/anyctl/internal/transport"
@@ -170,6 +171,12 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 		}
 	}
 
+	// Deny rules run on the fully expanded path, before anything is sent — and
+	// before the dry-run return, so --dry-run reports the refusal too.
+	if err := checkDeny(svc, cmd.Method, path); err != nil {
+		return nil, err
+	}
+
 	url := joinURL(base, path)
 
 	query, err := buildQuery(cmd, tmplEnv, req.Flags)
@@ -227,6 +234,7 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 		Verbose:          verbose,
 		Redact:           scrubFromEnv(tmplEnv),
 		MaxResponseBytes: req.Config.Defaults.MaxResponseBytes,
+		CheckRedirect:    denyRedirectCheck(svc, base),
 	}
 
 	pg := cmd.Pagination
@@ -244,6 +252,29 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 
 	return &Result{Body: respBody, Output: cmd.Output, ResponseCodec: responseCodec}, nil
 }
+
+// checkDeny applies the service's deny: rules to one request. rawPath is the
+// request path relative to the base URL after template expansion; pathdeny
+// strips any query, decodes and normalizes it. A rule that fails to compile is
+// a config error (exit 2) — never a silent allow. A match is a
+// *pathdeny.DeniedError (exit 7).
+func checkDeny(svc *manifest.Service, method, rawPath string) error {
+	if len(svc.Deny) == 0 {
+		return nil
+	}
+	rules, err := manifest.CompileDeny(svc)
+	if err != nil {
+		return &manifest.ConfigError{Err: &denyConfigError{fmt.Errorf("service %q: %w", svc.Name, err)}}
+	}
+	return pathdeny.Check(rules, method, rawPath)
+}
+
+// denyConfigError marks a malformed deny: block found at execute time, so a
+// pipeline can tell it apart from step failures its on_error may handle.
+type denyConfigError struct{ err error }
+
+func (e *denyConfigError) Error() string { return e.err.Error() }
+func (e *denyConfigError) Unwrap() error { return e.err }
 
 // executeJSONRPCWS handles the jsonrpc-ws transport path.
 func executeJSONRPCWS(ctx context.Context, req Request, svc *manifest.Service, cmd *command.Command, ep resolvedEndpoint, tmplEnv template.Env, stderr io.Writer) (*Result, error) {

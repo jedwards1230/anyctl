@@ -28,7 +28,7 @@ A manifest today mixes three kinds of content:
 | Kind | Examples | Portable? | Disputed? |
 |---|---|---|---|
 | **API facts** | paths, methods, auth *strategy*, pagination, `path_rules`, response shape | yes | rarely |
-| **Opinions** | `output.filter` projections, `ui:` hints, which fields to show, command curation | yes | **often** |
+| **Opinions** | `output.filter` projections, `ui:` hints, which fields to show, command curation, `deny:` path rules | yes | **often** |
 | **Binding** | `base_url`, secret refs, endpoint/tls overrides → `profile.yaml` | no (per-machine) | n/a |
 
 Auth *strategy* is a **fact** (Authentik *is* bearer) — co-locating it with endpoints

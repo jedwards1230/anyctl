@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -191,3 +192,131 @@ func TestVerboseRedactsAuthHeaderKey(t *testing.T) {
 type stubResolver map[string]string
 
 func (s stubResolver) Secret(name string) (string, error) { return s[name], nil }
+
+// errRefused is the sentinel a test CheckRedirect hook returns.
+var errRefused = errors.New("hop refused")
+
+// TestDoHTTPCheckRedirect proves the CheckRedirect hook vets every redirect hop
+// BEFORE it is sent: a refused hop never reaches the server and its error is
+// returned unwrapped (not folded into a NetworkError), while an approved hop is
+// followed and sees the hop's method and path.
+func TestDoHTTPCheckRedirect(t *testing.T) {
+	var hits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.Method+" "+r.URL.Path)
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "/next", http.StatusFound)
+		case "/next":
+			http.Redirect(w, r, "/final", http.StatusTemporaryRedirect)
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	var seen []string
+	hook := func(refuse string) func(string, *url.URL) error {
+		return func(method string, u *url.URL) error {
+			seen = append(seen, method+" "+u.Path)
+			if u.Path == refuse {
+				return errRefused
+			}
+			return nil
+		}
+	}
+
+	hits, seen = nil, nil
+	body, err := DoHTTP(HTTPRequest{Method: "GET", URL: srv.URL + "/start", Timeout: 5 * time.Second, Auth: noAuthApplier(), CheckRedirect: hook("")})
+	if err != nil || !strings.Contains(string(body), "ok") {
+		t.Fatalf("allowed chain: body %q err %v", body, err)
+	}
+	if strings.Join(seen, ",") != "GET /next,GET /final" {
+		t.Fatalf("hook saw %v, want both hops", seen)
+	}
+
+	hits, seen = nil, nil
+	_, err = DoHTTP(HTTPRequest{Method: "GET", URL: srv.URL + "/start", Timeout: 5 * time.Second, Auth: noAuthApplier(), CheckRedirect: hook("/final")})
+	if !errors.Is(err, errRefused) {
+		t.Fatalf("refused hop err = %v (%T), want the hook's error unwrapped", err, err)
+	}
+	var ne *NetworkError
+	if errors.As(err, &ne) {
+		t.Fatalf("refused hop folded into NetworkError: %v", err)
+	}
+	for _, h := range hits {
+		if strings.HasSuffix(h, "/final") {
+			t.Fatalf("refused hop reached the server: %v", hits)
+		}
+	}
+}
+
+// TestDoHTTPRedirectLimit keeps net/http's default 10-redirect cap now that the
+// client sets its own CheckRedirect.
+func TestDoHTTPRedirectLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	}))
+	defer srv.Close()
+	_, err := DoHTTP(HTTPRequest{Method: "GET", URL: srv.URL + "/loop", Timeout: 5 * time.Second, Auth: noAuthApplier()})
+	var ne *NetworkError
+	if !errors.As(err, &ne) || !strings.Contains(err.Error(), "stopped after 10 redirects") {
+		t.Fatalf("err = %v, want a NetworkError stopping after 10 redirects", err)
+	}
+}
+
+// TestDoHTTPRedirectCrossHostStripsCredentials proves a redirect to another
+// host drops the header-key credential header and any header carrying a
+// resolved secret (net/http only drops Authorization/Cookie on its own), while
+// a same-host redirect keeps them.
+func TestDoHTTPRedirectCrossHostStripsCredentials(t *testing.T) {
+	type got struct{ key, extra, plain string }
+	var other got
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		other = got{r.Header.Get("X-Api-Key"), r.Header.Get("X-Extra-Token"), r.Header.Get("X-Plain")}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer otherSrv.Close()
+
+	var same got
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, otherSrv.URL+"/landing", http.StatusFound)
+		case "/here":
+			http.Redirect(w, r, "/landing", http.StatusFound)
+		default:
+			same = got{r.Header.Get("X-Api-Key"), r.Header.Get("X-Extra-Token"), r.Header.Get("X-Plain")}
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	res := stubResolver{"api_key": "k3y", "extra": "s3cret"}
+	applier := auth.New(
+		manifest.Auth{Strategy: "header-key", Header: "X-Api-Key", Value: "{secret.api_key}"},
+		template.Env{Secrets: res},
+	)
+	redact := func(s string) string {
+		return strings.NewReplacer("k3y", "<redacted>", "s3cret", "<redacted>").Replace(s)
+	}
+	req := func(path string) HTTPRequest {
+		return HTTPRequest{
+			Method: "GET", URL: srv.URL + path, Timeout: 5 * time.Second, Auth: applier, Redact: redact,
+			Headers: map[string]string{"X-Extra-Token": "s3cret", "X-Plain": "visible"},
+		}
+	}
+
+	if _, err := DoHTTP(req("/here")); err != nil {
+		t.Fatal(err)
+	}
+	if same != (got{"k3y", "s3cret", "visible"}) {
+		t.Fatalf("same-host redirect headers = %+v, want credentials kept", same)
+	}
+	if _, err := DoHTTP(req("/away")); err != nil {
+		t.Fatal(err)
+	}
+	if other != (got{"", "", "visible"}) {
+		t.Fatalf("cross-host redirect headers = %+v, want credentials stripped and X-Plain kept", other)
+	}
+}

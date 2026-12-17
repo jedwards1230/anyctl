@@ -84,6 +84,7 @@ type Service struct {
 	Spec        string              `yaml:"spec"`        // OpenAPI URL (relative to base_url) — Phase 2
 	SpecFilter  SpecFilter          `yaml:"spec_filter"` // Phase 2
 	PathRules   PathRules           `yaml:"path_rules"`
+	Deny        []DenyRule          `yaml:"deny"` // request paths anyctl refuses to send (http only)
 	Pagination  Pagination          `yaml:"pagination"`
 	Output      Output              `yaml:"output"`
 	Commands    map[string]Command  `yaml:"commands"`
@@ -181,6 +182,18 @@ type SpecFilter struct {
 // PathRules captures per-service URL quirks.
 type PathRules struct {
 	TrailingSlash string `yaml:"trailing_slash"` // "" | before-query (ak: path/?qs)
+}
+
+// DenyRule refuses every request of this service whose method is in Methods
+// and whose normalized path matches one of Paths — on the CLI and the MCP face
+// alike, for generic verbs, named commands and pipeline steps. It is the one
+// manifest-opt-in gate besides a step's confirm:, and fails closed (exit 7).
+// Glob, normalization and case semantics live in internal/pathdeny.
+type DenyRule struct {
+	Methods       []string `yaml:"methods"`        // HTTP methods; empty or ["*"] = all
+	Paths         []string `yaml:"paths"`          // path globs relative to base_url (* = within one segment, ** = any depth)
+	Reason        string   `yaml:"reason"`         // shown in the refusal
+	CaseSensitive bool     `yaml:"case_sensitive"` // default false: match case-insensitively
 }
 
 // Pagination is the service-wide default; a command may override it.

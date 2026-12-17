@@ -18,17 +18,23 @@ Requirements, feature inventory, and non-goals: `docs/PRD.md` — read before ad
 A *profile* is the per-machine binding — the `base_url`, secret refs, and any
 endpoint overrides that make a manifest usable *here*. The binary is an
 **unopinionated executor**: it resolves a manifest against a profile and runs
-exactly the request described, gating nothing except a step a manifest itself
-marks `confirm:`. That split (portable manifest / per-machine profile / neutral
+exactly the request described, gating nothing except what a manifest itself
+opts into (a `confirm:` step, `deny:` path rules). That split (portable manifest / per-machine profile / neutral
 executor) is the whole model — everything below elaborates it.
 
 ## Core principle: unopinionated executor
 
-The binary **gates nothing** — no `--read-only`, no MCP write-gating — **except** a
-step a manifest explicitly marks `confirm:`, which aborts unless `--yes/-y` clears
-it (manifest-opt-in, fail-closed; no interactive prompt). It otherwise does exactly
-what the manifest says. Guardrails belong in the consuming layer (an agent-host
-pre-call hook), not baked into the tool. Don't add safety/policy logic here.
+The binary **gates nothing** — no `--read-only`, no MCP write-gating — **except**
+two manifest-opt-in, fail-closed gates: a step the manifest marks `confirm:`
+(aborts unless `--yes/-y` clears it; no interactive prompt), and the manifest's
+`deny:` rules (refuse a request whose method + normalized path match a glob,
+before anything is sent; exit 7, MCP class `denied`; matcher and normalization in
+`internal/pathdeny`, compiled by `manifest.CompileDeny`, applied by
+`engine.checkDeny` in `executeHTTP` and pipeline `runStep`, and to every redirect
+hop via `engine.denyRedirectCheck` → `transport.HTTPRequest.CheckRedirect`). It otherwise does
+exactly what the manifest says. Guardrails belong in the consuming layer (an
+agent-host pre-call hook), not baked into the tool. Don't add built-in
+safety/policy logic here — a new gate must be something a manifest opts into.
 
 ## Architecture
 
@@ -45,6 +51,7 @@ internal/
   auth/       apply none/header-key/bearer/basic/oauth2-client-credentials/ws-login to a request
   transport/  http (curl-equivalent) + jsonrpc-ws; error extraction, typed errors→exit codes
   output/     gojq filter + render modes (json/raw/scalar)
+  pathdeny/   deny: path globs — normalize (decode/clean/case-fold) + match; DeniedError (exit 7)
   engine/     resolve template→endpoint→auth→transport; pagination (none/fixed-query/cursor/page-number/page-until-short)
   agentsafety/ shared agent-safety layer: secret scrubber, dry-run preview render, exit-code taxonomy+classifier, tool-annotation policy, mutation audit log (renders/classifies/records — gates nothing)
   telemetry/  optional OpenTelemetry tracing (no-op unless OTEL_* env configures it)
@@ -168,7 +175,7 @@ auto-detects by shape. A write-confirmation View is a later PR.
 ## Conventions
 
 - stdout = data, stderr = diagnostics, real exit codes (0 ok, 2 usage, 3 auth,
-  4 HTTP≥400, 5 network, 6 decode).
+  4 HTTP≥400, 5 network, 6 decode, 7 denied by a manifest `deny:` rule).
 - Secrets are refs (`op://...`) resolved at call time — never values in manifests,
   never in argv, redacted in verbose/dry-run output.
 - Services resolve from **two sources, highest wins**: a local
