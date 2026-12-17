@@ -162,7 +162,7 @@ Behavior is pinned by `internal/engine/pipeline_test.go` (`TestPipelineMultiStep
 | Step field | Behavior |
 |---|---|
 | `path`, `query`, `headers`, `body`, `endpoint`, `method` | Templated against vars, args and earlier extracts. `method` defaults to GET. A named endpoint brings its own auth, TLS setting and codec. |
-| `extract: {var: jq}` | Runs jq against the decoded response and stores the result as a var. Objects are JSON-encoded when templated. |
+| `extract: {var: jq}` | Runs jq against the decoded response and stores the result as a var. Objects are JSON-encoded when templated. An empty response body (e.g. 204 No Content) decodes to `null`. |
 | `capture_header: {var: Header}` | Stores a response header value as a var. |
 | `decode: xml` | Decodes the response as XML before `extract`. The endpoint's response codec is the fallback. |
 | `when: jq` | Evaluated against the accumulated vars. If falsy, the step is skipped. Runs **before** `confirm`. |

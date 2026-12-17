@@ -801,3 +801,39 @@ func TestCheckDenyMalformedIsConfigError(t *testing.T) {
 		t.Fatal("no deny rules must allow")
 	}
 }
+
+// TestPipelineEmptyStepBody verifies a step whose upstream answers 204 No
+// Content (an empty body) succeeds instead of failing the pipeline on decode:
+// its extract expressions see null, and later steps still run.
+func TestPipelineEmptyStepBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/refresh":
+			w.WriteHeader(http.StatusNoContent)
+		case "/status":
+			_, _ = w.Write([]byte(`{"state":"running"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := newPipelineSvc(srv.URL, map[string]manifest.Command{
+		"refresh": {
+			Steps: []manifest.Step{
+				{ID: "kick", Method: "POST", Path: "/refresh", Extract: map[string]string{"id": ".id"}},
+				{ID: "check", Method: "GET", Path: "/status", Extract: map[string]string{"state": ".state"}},
+			},
+			Output: manifest.Output{Filter: "{id: .id, state: .state}"},
+		},
+	})
+
+	res, err := Execute(context.Background(), newPipelineReq(svc, "refresh", Flags{}), nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	m := parseBody(t, res.Body)
+	if m["id"] != nil || m["state"] != "running" {
+		t.Fatalf("result = %v, want id=null state=running", m)
+	}
+}

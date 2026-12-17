@@ -220,3 +220,71 @@ func assertSequentialIDs(t *testing.T, items []any, n int) {
 		}
 	}
 }
+
+// TestPaginationEmptyPageBody proves an empty page body (204 No Content, an
+// empty 200, or whitespace) is treated like an empty page: it ends pagination
+// with the items gathered so far instead of failing to decode (exit 6). This
+// holds for every paginating style, including an empty FIRST page.
+func TestPaginationEmptyPageBody(t *testing.T) {
+	cases := []struct {
+		name      string
+		style     string
+		emptyPage int // 1-based page that answers empty
+		status    int
+		body      string
+		wantItems int
+	}{
+		{name: "page-number 204 final page", style: "page-number", emptyPage: 2, status: http.StatusNoContent, wantItems: 3},
+		{name: "page-number empty 200 final page", style: "page-number", emptyPage: 2, status: http.StatusOK, wantItems: 3},
+		{name: "page-until-short whitespace final page", style: "page-until-short", emptyPage: 3, status: http.StatusOK, body: " \n", wantItems: 6},
+		{name: "cursor 204 final page", style: "cursor", emptyPage: 2, status: http.StatusNoContent, wantItems: 3},
+		{name: "cursor empty first page", style: "cursor", emptyPage: 1, status: http.StatusOK, wantItems: 0},
+		{name: "page-number 204 first page", style: "page-number", emptyPage: 1, status: http.StatusNoContent, wantItems: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page := 1
+				if tc.style == "cursor" {
+					if c := r.URL.Query().Get("cursor"); c != "" {
+						page, _ = strconv.Atoi(c)
+					}
+				} else if p := r.URL.Query().Get("page"); p != "" {
+					page, _ = strconv.Atoi(p)
+				}
+				if page >= tc.emptyPage {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				_, _ = w.Write([]byte(`{"records":[{"id":1},{"id":2},{"id":3}],"next":"` + strconv.Itoa(page+1) + `"}`))
+			}))
+			defer srv.Close()
+
+			svc := pageNumberService(srv.URL, tc.style)
+			if tc.style == "cursor" {
+				svc.Pagination.Param = "cursor"
+				svc.Pagination.Next = ".next"
+			}
+			if tc.wantItems == 0 {
+				// Zero items synthesizes {"records":null} (existing behavior
+				// for an empty result), so check success and the count directly.
+				res, err := Execute(t.Context(), Request{
+					Service: svc, Command: command.FromManifest(svc)["list"],
+					Runner: fakeOp, Getenv: func(string) string { return "" },
+				}, nil)
+				if err != nil {
+					t.Fatalf("execute: %v", err)
+				}
+				var body map[string][]any
+				if err := json.Unmarshal(res.Body, &body); err != nil || len(body["records"]) != 0 {
+					t.Fatalf("body = %s (err %v), want no records", res.Body, err)
+				}
+				return
+			}
+			if got := runPaged(t, svc, 0); len(got) != tc.wantItems {
+				t.Fatalf("items = %d, want %d", len(got), tc.wantItems)
+			}
+		})
+	}
+}

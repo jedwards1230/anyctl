@@ -1033,3 +1033,84 @@ func TestNamedToolRegistrationDedupesAgainstSanitizedSelector(t *testing.T) {
 		t.Errorf("cat1-foo_status description = %q, want the literal service (registered first) to win, not the sanitized-selector alias", matches[0].Description)
 	}
 }
+
+// TestToolCallEmptySuccessBody proves the MCP face treats an empty 2xx body as
+// success for both a named command and a generic verb: the result is not an
+// error, its text is `null`, and a read tool's StructuredContent result is null.
+// A non-2xx and a malformed non-empty body still produce IsError results.
+func TestToolCallEmptySuccessBody(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr bool
+		wantTxt string
+	}{
+		{name: "204 no content", status: http.StatusNoContent, wantTxt: "null"},
+		{name: "200 empty", status: http.StatusOK, wantTxt: "null"},
+		{name: "200 whitespace", status: http.StatusOK, body: "  \n", wantTxt: "null"},
+		{name: "200 valid", status: http.StatusOK, body: `{"status":"ok"}`, wantTxt: `"ok"`},
+		{name: "200 malformed", status: http.StatusOK, body: `{"status":`, wantErr: true},
+		{name: "404 empty", status: http.StatusNotFound, wantErr: true},
+	}
+	for _, tc := range cases {
+		for _, tool := range []struct {
+			name string
+			args map[string]any
+		}{
+			{name: "testsvc_ping", args: map[string]any{}},
+			{name: "testsvc_post", args: map[string]any{"path": "/ping"}},
+		} {
+			t.Run(tc.name+"/"+tool.name, func(t *testing.T) {
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprint(w, tc.body)
+				}))
+				defer ts.Close()
+
+				loaded := buildTestLoaded(ts.URL)
+				ping := loaded.Services["testsvc"].Commands["ping"]
+				ping.Output = manifest.Output{Filter: ".status"}
+				loaded.Services["testsvc"].Commands["ping"] = ping
+				srv := mcpserver.BuildServer(loaded, loaded.Config, "v9.9.9", noop.NewTracerProvider().Tracer("test"), io.Discard, mcpserver.Options{})
+				session := connectClientServer(t, srv)
+
+				result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool.name, Arguments: tool.args})
+				if err != nil {
+					t.Fatalf("CallTool: %v", err)
+				}
+				if result.IsError != tc.wantErr {
+					t.Fatalf("IsError = %v, want %v; content: %v", result.IsError, tc.wantErr, result.Content)
+				}
+				if tc.wantErr {
+					return
+				}
+				txt, ok := result.Content[0].(*mcp.TextContent)
+				if !ok {
+					t.Fatalf("content[0] type = %T, want *mcp.TextContent", result.Content[0])
+				}
+				if tool.name == "testsvc_ping" && strings.TrimSpace(txt.Text) != tc.wantTxt {
+					t.Fatalf("text = %q, want %q", txt.Text, tc.wantTxt)
+				}
+				if tool.name == "testsvc_post" && tc.wantTxt == "null" && strings.TrimSpace(txt.Text) != "null" {
+					t.Fatalf("verb text = %q, want null", txt.Text)
+				}
+				if tool.name == "testsvc_ping" && tc.wantTxt == "null" {
+					raw, err := json.Marshal(result.StructuredContent)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var sc struct {
+						Result any `json:"result"`
+					}
+					if err := json.Unmarshal(raw, &sc); err != nil {
+						t.Fatalf("structured content %s: %v", raw, err)
+					}
+					if sc.Result != nil {
+						t.Fatalf("structured result = %#v, want null", sc.Result)
+					}
+				}
+			})
+		}
+	}
+}

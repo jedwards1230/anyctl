@@ -115,8 +115,7 @@ func TestServeHTTPLifecycle(t *testing.T) {
 	healthURL := "http://" + addr + "/healthz"
 	if !waitForHealth(t, healthURL) {
 		cancel()
-		<-errCh
-		t.Fatal("server did not become healthy in time")
+		t.Fatalf("server did not become healthy in time (ServeHTTP returned: %v)", <-errCh)
 	}
 
 	cancel()

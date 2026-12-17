@@ -20,6 +20,7 @@ import (
 	"github.com/jedwards1230/anyctl/internal/command"
 	"github.com/jedwards1230/anyctl/internal/filter"
 	"github.com/jedwards1230/anyctl/internal/manifest"
+	"github.com/jedwards1230/anyctl/internal/output"
 	"github.com/jedwards1230/anyctl/internal/pathdeny"
 	"github.com/jedwards1230/anyctl/internal/secret"
 	"github.com/jedwards1230/anyctl/internal/template"
@@ -591,6 +592,11 @@ func buildPageURL(baseURL, baseQuery, paramName, value string) string {
 // extractData runs the jq path against the response body and returns the items
 // as []any. If dataPath is empty, the entire decoded body is treated as the array.
 func extractData(body []byte, dataPath string) ([]any, error) {
+	// An empty page body (204 No Content, or an empty 200) carries no items:
+	// it ends pagination like an empty array instead of failing to decode.
+	if output.IsEmptyBody(body) {
+		return nil, nil
+	}
 	var parsed any
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("unmarshal response: %w", err)
@@ -634,7 +640,7 @@ func extractData(body []byte, dataPath string) ([]any, error) {
 // extractScalar runs the jq path and returns the first result as a string.
 // Returns "" if the result is null/nil/absent.
 func extractScalar(body []byte, jqPath string) (string, error) {
-	if jqPath == "" {
+	if jqPath == "" || output.IsEmptyBody(body) {
 		return "", nil
 	}
 
