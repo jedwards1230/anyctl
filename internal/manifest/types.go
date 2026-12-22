@@ -2,7 +2,7 @@
 // config.yaml plus one services/<name>.yaml per service — and loads it from the
 // XDG config dirs. The binary knows nothing service-specific; every service is a
 // portable manifest (what a service is), bound to a machine by a separate
-// profile (base_url + secret refs) — see the CLAUDE.md design rationale.
+// profile (base_url + secret refs) — see the AGENTS.md design rationale.
 package manifest
 
 // Config is the global config.yaml. Every field has a sane zero-value default,

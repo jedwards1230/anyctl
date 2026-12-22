@@ -15,8 +15,10 @@
 /.claude/
 
 # Agent / contributor docs (README* and examples/ are product on purpose).
-CLAUDE.md
 AGENTS.md
+# Legacy name, renamed to AGENTS.md. Kept so the rename PR (which deletes
+# CLAUDE.md) and any stray re-add still count as dev-only.
+CLAUDE.md
 CONTRIBUTING*
 
 # Tests and fixtures.

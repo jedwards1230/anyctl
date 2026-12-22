@@ -5,7 +5,7 @@
 //
 // It is deliberately unopinionated: it renders, classifies, and records, but it
 // gates nothing. Write-confirmation, elicitation, and read-only enforcement are
-// NOT part of this package (see CLAUDE.md's "unopinionated executor" principle).
+// NOT part of this package (see AGENTS.md's "unopinionated executor" principle).
 //
 // Import layering: agentsafety may import transport/secret/manifest/command and
 // the MCP SDK, but none of engine/cli/mcpserver — those import agentsafety.

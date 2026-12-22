@@ -1,8 +1,8 @@
-# CLAUDE.md
+# anyctl
 
 @CONTRIBUTING.md
 
-Guidance for Claude Code in this repository.
+Guidance for coding agents working in this repository.
 
 ## What this is
 
