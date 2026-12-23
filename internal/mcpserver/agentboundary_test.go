@@ -76,7 +76,7 @@ func TestStructuredTypedErrorResult(t *testing.T) {
 	if sc["class"] != "http" {
 		t.Errorf("class = %v, want http", sc["class"])
 	}
-	if sc["status"] != float64(404) {
+	if sc["status"] != json.Number("404") {
 		t.Errorf("status = %v, want 404", sc["status"])
 	}
 	if sc["error"] != txt.Text {
