@@ -44,7 +44,7 @@ func (p *OnePassword) Scheme() string { return "op" }
 // command. It performs no invocation. This is deliberately not a policy
 // gate — a lookup failure is reported by the caller as unresolved, never as a
 // hard failure (the binary itself gates nothing; guardrails belong in the
-// consuming layer, see CLAUDE.md).
+// consuming layer, see AGENTS.md).
 func (p *OnePassword) ResolvedBinary() (string, error) {
 	if len(p.command) == 0 || p.command[0] == "" {
 		return "", fmt.Errorf("resolver command is empty")

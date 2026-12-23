@@ -5,7 +5,7 @@ single self-contained HTML file anyctl serves as its universal MCP Apps
 result View: a shape-adaptive table / record / tree renderer for any read
 tool's `structuredContent`. See `internal/mcpserver/views/views.go` for how
 the Go side embeds and serves it, and the MCP section of the repo
-`CLAUDE.md`/README for the wire contract.
+`AGENTS.md`/README for the wire contract.
 
 ## Build
 
