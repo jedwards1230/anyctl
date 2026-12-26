@@ -24,9 +24,9 @@ executor) is the whole model — everything below elaborates it.
 
 ## Core principle: unopinionated executor
 
-The binary **gates nothing** — no `--read-only`, no MCP write-gating — **except**
-two manifest-opt-in, fail-closed gates: a step the manifest marks `confirm:`
-(aborts unless `--yes/-y` clears it; no interactive prompt), and the manifest's
+The binary **gates nothing at execution** — no per-call write check, on the CLI or
+MCP face — **except** two manifest-opt-in, fail-closed gates: a step the manifest
+marks `confirm:` (aborts unless `--yes/-y` clears it; no interactive prompt), and the manifest's
 `deny:` rules (refuse a request whose method + normalized path match a glob,
 before anything is sent; exit 7, MCP class `denied`; matcher and normalization in
 `internal/pathdeny`, compiled by `manifest.CompileDeny`, applied by
@@ -35,6 +35,11 @@ hop via `engine.denyRedirectCheck` → `transport.HTTPRequest.CheckRedirect`). I
 exactly what the manifest says. Guardrails belong in the consuming layer (an
 agent-host pre-call hook), not baked into the tool. Don't add built-in
 safety/policy logic here — a new gate must be something a manifest opts into.
+
+`anyctl mcp --read-only` and `--service` are not gates: they choose which tools are
+registered when the server starts, and never check a call. Behavior and known gaps:
+[docs/PRD.md](docs/PRD.md) §3.10. The result View that read tools link to:
+[views/README.md](views/README.md).
 
 ## Architecture
 
