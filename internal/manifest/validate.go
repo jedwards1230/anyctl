@@ -263,10 +263,11 @@ func validateCommand(id string, c Command, s *Service) error {
 // data only — no base_url, no secret ref, no HTML/URLs — so it raises no
 // portability concern and is allowed in a portable manifest like output:/
 // pagination:. drilldown is intentionally NOT validated against the
-// service's command set: it SHOULD name a sibling command, but anyctl has no
-// warning channel today (only Validate's hard pass/fail) and commands can be
+// service's command set: it SHOULD name a sibling command, but commands can be
 // declared in any order or inferred later from spec:, so a hard fail here
-// would be a false positive — any non-empty string is accepted.
+// would be a false positive — any non-empty string is accepted. The MCP server
+// drops an unusable one at startup with a note on stderr
+// (mcpserver.warnUnusableDrilldowns).
 func validateUI(id string, ui UI) error {
 	if !validUIViews[ui.View] {
 		return fmt.Errorf("command %q: ui.view must be one of table|record|tree, got %q", id, ui.View)

@@ -291,10 +291,13 @@ paging at N items and sends `limit=N`, like `--limit`). The generic verb tools'
 path example comes from the service's own commands.
 
 Read tools additionally link an [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
-result View — a universal table/record/tree HTML view a supporting host renders
-inline; other hosts fall back to the plain-text result. A command can shape its
-rendering with an optional `ui:` hint block (`view`, `columns`, `primary`,
-`badges`, `sort`, `drilldown`); absent one, the View auto-detects by result shape.
+result View — a universal HTML view a supporting host renders inline; other hosts
+fall back to the plain-text result. It needs no configuration: the result's shape
+picks the layout (fields, sections, tables, chips), and field names and values
+pick labels, units, dates and health colors. A command can adjust that with an
+optional `ui:` hint block (`view`, `columns`, `primary`, `badges`, `sort`,
+`drilldown`). `drilldown` names a single-request read command of the same service that
+takes one argument; opening a row calls it with the row's `id`.
 
 **Security:** a `--http` bind to loopback is unauthenticated (network
 reachability is the boundary). A bind to any non-loopback address *refuses to

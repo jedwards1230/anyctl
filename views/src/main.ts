@@ -87,6 +87,14 @@ const app = new App({ name: "anyctl Result View", version: "1.0.0" });
 
 function makeHost(): RenderHost {
   return {
+    // Without the capability, links stay plain target=_blank anchors.
+    ...(app.getHostCapabilities()?.openLinks && {
+      openLink(url: string) {
+        app.openLink({ url }).catch((err: unknown) => {
+          console.error("anyctl view: host failed to open link", err);
+        });
+      },
+    }),
     async callTool(name, args) {
       try {
         const res = await app.callServerTool({ name, arguments: args });

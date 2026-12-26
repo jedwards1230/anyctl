@@ -40,6 +40,10 @@ jobs:
           npm ci
           npm run build
 
+      - name: Unit tests
+        working-directory: views
+        run: npm test
+
       - name: Check result.html matches the build
         run: |
           if ! git diff --exit-code --stat internal/mcpserver/views/result.html; then

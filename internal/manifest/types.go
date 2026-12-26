@@ -252,10 +252,10 @@ type Command struct {
 type UI struct {
 	View      string            `yaml:"view,omitempty" json:"view,omitempty"`           // table|record|tree (default: auto)
 	Columns   []string          `yaml:"columns,omitempty" json:"columns,omitempty"`     // column order/subset for table view
-	Primary   string            `yaml:"primary,omitempty" json:"primary,omitempty"`     // emphasized column
+	Primary   string            `yaml:"primary,omitempty" json:"primary,omitempty"`     // emphasized field, first unless Columns is set
 	Badges    map[string]string `yaml:"badges,omitempty" json:"badges,omitempty"`       // field -> badge style ("bool" only, today)
 	Sort      *UISort           `yaml:"sort,omitempty" json:"sort,omitempty"`           // default table sort
-	Drilldown string            `yaml:"drilldown,omitempty" json:"drilldown,omitempty"` // command id (same service) to call on row click, passed {id}
+	Drilldown string            `yaml:"drilldown,omitempty" json:"drilldown,omitempty"` // command id (same service, read, one arg) called with the row id when a row is opened
 }
 
 // UISort is the default sort column/direction for a table-view result.

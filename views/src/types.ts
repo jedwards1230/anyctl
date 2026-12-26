@@ -12,7 +12,8 @@
  *     "service": "radarr", "command": "list", "title": "Radarr: library list",
  *     "ui": { "view": "table", "columns": ["id","title"], "primary": "title",
  *             "badges": {"monitored":"bool","hasFile":"bool"},
- *             "sort": {"by":"title","dir":"asc"}, "drilldown": "radarr_get" }
+ *             "sort": {"by":"title","dir":"asc"},
+ *             "drilldown": {"tool":"radarr_movie","arg":"arg0"} }
  *   }
  * }
  * ```
@@ -26,12 +27,22 @@ export type ViewKind = "table" | "record" | "tree";
 export interface UiHints {
   view?: ViewKind;
   columns?: string[];
+  /** Emphasized field, shown first unless `columns` sets the order. */
   primary?: string;
   /** field name -> badge style. Only "bool" is defined today. */
   badges?: Record<string, string>;
   sort?: { by?: string; dir?: "asc" | "desc" };
-  /** tool/command id (same service) to call on row click, passed { id }. */
-  drilldown?: string;
+  drilldown?: Drilldown;
+}
+
+/**
+ * The tool to call when a row is opened, with the row's id in argument `arg`.
+ * The server resolves the manifest's command id to this, and leaves it out
+ * when the command can't be called that way.
+ */
+export interface Drilldown {
+  tool: string;
+  arg: string;
 }
 
 export interface AnyctlMeta {

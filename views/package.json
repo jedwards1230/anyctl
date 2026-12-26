@@ -6,6 +6,7 @@
   "description": "Universal adaptive result View for anyctl's MCP Apps integration (table/record/tree renderer)",
   "scripts": {
     "build": "tsc --noEmit && vite build",
+    "test": "node --test src/*.test.ts",
     "watch": "vite build --watch",
     "dev": "vite"
   },

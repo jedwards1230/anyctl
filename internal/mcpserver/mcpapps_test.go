@@ -446,3 +446,95 @@ func TestStructuredContentResultMatchesTextRendering(t *testing.T) {
 		})
 	}
 }
+
+// TestDrilldownHintResolvesToCallableTool proves ui.drilldown, a command id in
+// the manifest, reaches the View as a tool that is really registered plus the
+// argument that takes the row id — and that a target a row click couldn't or
+// mustn't call is dropped with a diagnostic, leaving the other hints alone.
+func TestDrilldownHintResolvesToCallableTool(t *testing.T) {
+	cases := []struct {
+		name      string
+		drilldown string
+		opts      mcpserver.Options
+		want      map[string]any // nil = no drilldown sent
+	}{
+		{"read command with one arg", "item", mcpserver.Options{}, map[string]any{"tool": "svc_item", "arg": "arg0"}},
+		{"still resolved under read-only", "item", mcpserver.Options{ReadOnly: true}, map[string]any{"tool": "svc_item", "arg": "arg0"}},
+		{"write command", "remove", mcpserver.Options{}, nil},
+		{"pipeline whose step writes", "pipeline", mcpserver.Options{}, nil},
+		{"command without args", "list", mcpserver.Options{}, nil},
+		{"command with two args", "pair", mcpserver.Options{}, nil},
+		{"mcp_ignore command", "hidden", mcpserver.Options{}, nil},
+		{"unknown command", "nope", mcpserver.Options{}, nil},
+		{"tool name instead of command id", "svc_item", mcpserver.Options{}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPath string
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, `[{"id":7}]`)
+			}))
+			t.Cleanup(ts.Close)
+			loaded := &manifest.Loaded{Services: map[string]*manifest.Service{
+				"svc": {
+					Name:      "svc",
+					BaseURL:   ts.URL,
+					Transport: "http",
+					Commands: map[string]manifest.Command{
+						"list":     {Method: "GET", Path: "/items", UI: manifest.UI{Primary: "id", Drilldown: tc.drilldown}},
+						"item":     {Method: "GET", Path: "/items/{arg0}"},
+						"pair":     {Method: "GET", Path: "/items/{arg0}/{arg1}"},
+						"remove":   {Method: "DELETE", Path: "/items/{arg0}"},
+						"hidden":   {Method: "GET", Path: "/hidden/{arg0}", MCPIgnore: true},
+						"pipeline": {Steps: []manifest.Step{{ID: "s", Method: "POST", Path: "/items/{arg0}"}}},
+					},
+				},
+			}}
+			var stderr strings.Builder
+			tracer := noop.NewTracerProvider().Tracer("test")
+			srv := mcpserver.BuildServer(loaded, loaded.Config, "v0", tracer, &stderr, tc.opts)
+			session := connectClientServer(t, srv)
+
+			call := func(name string, args map[string]any) *mcp.CallToolResult {
+				t.Helper()
+				res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+				if err != nil {
+					t.Fatalf("CallTool %s: %v", name, err)
+				}
+				if res.IsError {
+					t.Fatalf("%s returned an error: %v", name, res.Content)
+				}
+				return res
+			}
+
+			ui, ok := decodeStructured(t, call("svc_list", map[string]any{}).StructuredContent).Anyctl.UI.(map[string]any)
+			if !ok || ui["primary"] != "id" {
+				t.Fatalf("anyctl.ui = %v, want the primary hint kept", ui)
+			}
+			warned := strings.Contains(stderr.String(), fmt.Sprintf("svc_list: ignoring ui.drilldown %q", tc.drilldown))
+			if tc.want == nil {
+				if got, present := ui["drilldown"]; present {
+					t.Errorf("drilldown = %v, want it left out", got)
+				}
+				if !warned {
+					t.Errorf("stderr = %q, want a diagnostic naming the ignored hint", stderr.String())
+				}
+				return
+			}
+			if warned {
+				t.Errorf("unexpected diagnostic for a usable drilldown: %q", stderr.String())
+			}
+			got, _ := ui["drilldown"].(map[string]any)
+			if got["tool"] != tc.want["tool"] || got["arg"] != tc.want["arg"] {
+				t.Fatalf("drilldown = %v, want %v", ui["drilldown"], tc.want)
+			}
+			// Do what the View does with it: the id has to reach the request.
+			call(got["tool"].(string), map[string]any{got["arg"].(string): "7"})
+			if gotPath != "/items/7" {
+				t.Errorf("drilldown call hit %q, want /items/7", gotPath)
+			}
+		})
+	}
+}

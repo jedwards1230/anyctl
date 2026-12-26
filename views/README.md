@@ -53,8 +53,13 @@ needed while iterating on `views/`.
   host-theme handlers before `app.connect()`, extracts the anyctl result
   wrapper from `structuredContent` (falling back to text content, then to a
   plain empty state — never throws to a blank screen).
-- `src/render.ts` — pure, host-agnostic shape-adaptive renderer (table /
-  record / tree). Takes a small `RenderHost` abstraction for the table
+- `src/format.ts` — the field heuristics: labels, units, dates, and which values
+  mean good or bad, decided from the key name and value only. Never add a rule
+  for one service; anything not clearly recognised stays as it came. No DOM, so
+  `src/format.test.ts` covers it (`npm test`, Node's built-in runner).
+- `src/render.ts` — host-agnostic shape-adaptive renderer (record / table /
+  chips / tree). Builds DOM nodes, never HTML strings, so result data can't
+  inject markup. Takes a small `RenderHost` abstraction for the table
   drilldown feature instead of depending on the SDK directly, so it can be
   exercised by other harnesses without a real MCP Apps host.
 - `src/types.ts` — the `AnyctlPayload`/`UiHints` types mirroring the Go-side
