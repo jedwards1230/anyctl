@@ -3,6 +3,7 @@ package views
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -46,5 +47,32 @@ func TestResultHTMLViewsDirMissingFileFallsBack(t *testing.T) {
 	got := string(ResultHTML())
 	if got != string(embeddedResultHTML) {
 		t.Errorf("ResultHTML() with missing override file = %q, want embedded fallback", got)
+	}
+}
+
+// TestResultHTMLLayoutIndependentOfFrame guards the shipped CSS against sizing
+// the View from its own iframe. Hosts size the frame to the content, so a
+// viewport-height unit clips the content to the frame's starting height, and a
+// safe-area inset used as the whole padding removes it when the host reports 0.
+func TestResultHTMLLayoutIndependentOfFrame(t *testing.T) {
+	var css strings.Builder
+	for _, m := range regexp.MustCompile(`(?s)<style[^>]*>(.*?)</style>`).FindAllSubmatch(embeddedResultHTML, -1) {
+		css.Write(m[1])
+	}
+	if css.Len() == 0 {
+		t.Fatal("no <style> block found in embedded result.html")
+	}
+
+	if got := regexp.MustCompile(`[\d.]+(?:[sld]?v(?:h|b|min|max))\b`).FindAllString(css.String(), -1); len(got) > 0 {
+		t.Errorf("CSS uses viewport-height units %q, want heights that do not depend on the frame", got)
+	}
+
+	for _, side := range []string{"top", "right", "bottom", "left"} {
+		t.Run("safe area "+side, func(t *testing.T) {
+			added := regexp.MustCompile(`calc\([1-9]\d*px \+ var\(--lc-safe-` + side + `,\s*0(?:px)?\)\)`)
+			if !added.MatchString(css.String()) {
+				t.Errorf("--lc-safe-%s is not added to a base padding", side)
+			}
+		})
 	}
 }

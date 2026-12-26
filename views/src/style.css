@@ -26,6 +26,14 @@
     Consolas,
     monospace
   );
+  /*
+   * Height limit for scrolling panels. Never use viewport units (vh, dvh, ...)
+   * in this file: hosts size the iframe to our content, so a height taken from
+   * the viewport locks the frame at whatever size it started with.
+   * --lc-host-height is the container height the host reports (main.ts); 120px
+   * leaves room for the title, toolbar and padding.
+   */
+  --lc-panel-max: clamp(200px, var(--lc-host-height, 720px) - 120px, 600px);
 }
 
 * {
@@ -44,9 +52,8 @@ body {
 }
 
 #root {
-  min-height: 100vh;
-  padding: var(--lc-safe-top, 12px) var(--lc-safe-right, 16px) var(--lc-safe-bottom, 16px)
-    var(--lc-safe-left, 16px);
+  padding: calc(12px + var(--lc-safe-top, 0px)) calc(16px + var(--lc-safe-right, 0px))
+    calc(16px + var(--lc-safe-bottom, 0px)) calc(16px + var(--lc-safe-left, 0px));
 }
 
 .lc-loading,
@@ -114,7 +121,7 @@ body {
   overflow: auto;
   border: 1px solid var(--lc-border);
   border-radius: var(--lc-radius);
-  max-height: calc(100vh - 110px);
+  max-height: var(--lc-panel-max);
 }
 
 table.lc-table {
@@ -257,7 +264,7 @@ table.lc-table {
   font-family: var(--lc-font-mono);
   font-size: 12px;
   overflow: auto;
-  max-height: calc(100vh - 110px);
+  max-height: var(--lc-panel-max);
 }
 
 .lc-json details {
