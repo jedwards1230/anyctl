@@ -62,6 +62,11 @@ needed while iterating on `views/`.
   ui } }`).
 - `src/style.css` — styling via CSS custom properties the host sets
   (`applyHostStyleVariables`), each with a sane standalone fallback.
+  No viewport-height units (`vh`, `dvh`, ...): hosts size the frame to the
+  content, so heights must not come from the frame. Scrolling panels use
+  `--lc-panel-max` (600px, less when the host reports a smaller container),
+  and safe-area insets are added to the padding. `views_test.go` checks both
+  on the built file.
 
 ## SDK
 

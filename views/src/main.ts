@@ -50,6 +50,16 @@ function applyHostContext(ctx: McpUiHostContext): void {
       docStyle.setProperty("--lc-safe-bottom", `${ctx.safeAreaInsets.bottom}px`);
       docStyle.setProperty("--lc-safe-left", `${ctx.safeAreaInsets.left}px`);
     }
+    if (ctx.containerDimensions) {
+      const dims = ctx.containerDimensions;
+      const height = "height" in dims ? dims.height : dims.maxHeight;
+      const docStyle = document.documentElement.style;
+      if (height === undefined) {
+        docStyle.removeProperty("--lc-host-height");
+      } else {
+        docStyle.setProperty("--lc-host-height", `${height}px`);
+      }
+    }
   } catch (err) {
     // Theming is cosmetic — never let it block rendering the actual result.
     console.error("anyctl view: failed applying host context", err);
