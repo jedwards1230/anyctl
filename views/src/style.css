@@ -12,9 +12,10 @@
   --lc-border: var(--color-border-primary, light-dark(#dde1e6, #30343c));
   --lc-text: var(--color-text-primary, light-dark(#16181d, #e7e9ec));
   --lc-text-muted: var(--color-text-secondary, light-dark(#5b626d, #9aa1ac));
-  --lc-accent: var(--color-accent-primary, light-dark(#2563eb, #5b9dff));
-  --lc-danger: light-dark(#b3261e, #ff8a80);
-  --lc-good: light-dark(#1d7a3d, #7be08f);
+  --lc-accent: var(--color-text-info, light-dark(#2563eb, #5b9dff));
+  --lc-danger: var(--color-text-danger, light-dark(#b3261e, #ff8a80));
+  --lc-warn: var(--color-text-warning, light-dark(#8a5300, #f0b849));
+  --lc-good: var(--color-text-success, light-dark(#1d7a3d, #7be08f));
   --lc-radius: 8px;
   --lc-font: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
   --lc-font-mono: var(
@@ -81,10 +82,260 @@ body {
   color: var(--lc-text-muted);
 }
 
+.lc-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lc-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Hosts usually print the title above the frame, so ours is a caption. */
 .lc-title {
-  font-size: 16px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--lc-text-muted);
+}
+
+.lc-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.lc-btn {
+  padding: 2px 9px;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--lc-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lc-text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lc-btn:hover,
+.lc-btn[aria-pressed="true"] {
+  background: var(--lc-bg-2);
+  color: var(--lc-text);
+}
+
+:is(.lc-btn, .lc-sort, .lc-link, .lc-filter, .lc-row-clickable):focus-visible {
+  outline: 2px solid var(--lc-accent);
+  outline-offset: 1px;
+}
+
+.lc-row-clickable:focus-visible {
+  outline-offset: -2px;
+}
+
+.lc-muted,
+.lc-count {
+  color: var(--lc-text-muted);
+}
+
+.lc-count {
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.lc-mono {
+  font-family: var(--lc-font-mono);
+  font-size: 12px;
+}
+
+.lc-scalar {
+  font-size: 18px;
+}
+
+/* Problems, pills, chips ------------------------------------------------- */
+
+.lc-tone-bad {
+  color: var(--lc-danger);
+}
+
+.lc-tone-warn {
+  color: var(--lc-warn);
+}
+
+.lc-problems {
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  border-left: 3px solid var(--lc-warn);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--lc-warn) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.lc-problems-bad {
+  border-left-color: var(--lc-danger);
+  background: color-mix(in srgb, var(--lc-danger) 10%, transparent);
+}
+
+.lc-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lc-pill {
+  --tone: var(--lc-text-muted);
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  color: var(--tone);
+}
+
+.lc-pill-good {
+  --tone: var(--lc-good);
+}
+
+.lc-pill-warn {
+  --tone: var(--lc-warn);
+}
+
+.lc-pill-bad {
+  --tone: var(--lc-danger);
+}
+
+.lc-pill-neutral {
+  color: var(--lc-text);
+}
+
+/* A plain "No" is an absence, not a signal. */
+.lc-pill-off {
+  padding-left: 0;
+  background: transparent;
+  color: var(--lc-text-muted);
+}
+
+.lc-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.lc-chip {
+  padding: 0 7px;
+  border: 1px solid var(--lc-border);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.lc-link {
+  color: var(--lc-accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.lc-link:hover {
+  text-decoration: underline;
+}
+
+.lc-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.lc-lines li + li {
+  margin-top: 4px;
+}
+
+/* Record ----------------------------------------------------------------- */
+
+.lc-record {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.lc-fields {
+  display: grid;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
+  gap: 6px 20px;
+  margin: 0;
+}
+
+.lc-fields dt {
+  color: var(--lc-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.lc-fields dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.lc-primary {
   font-weight: 600;
-  margin: 0 0 12px;
+}
+
+.lc-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 10px;
+}
+
+.lc-cards > .lc-section {
+  padding: 10px 14px 12px;
+  border: 1px solid var(--lc-border);
+  border-radius: var(--lc-radius);
+}
+
+.lc-section {
+  min-width: 0;
+}
+
+/* Indent nested records so the headings show their depth (cards have a border). */
+.lc-record > .lc-section > .lc-record {
+  padding-left: 12px;
+  border-left: 2px solid var(--lc-border);
+}
+
+.lc-section > h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lc-empty-fields {
+  margin: 0;
+  font-size: 12px;
+  color: var(--lc-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.lc-table-view .lc-empty-fields {
+  margin-top: 8px;
+}
+
+/* Table ------------------------------------------------------------------ */
+
+.lc-table-view {
+  min-width: 0;
 }
 
 .lc-toolbar {
@@ -92,12 +343,11 @@ body {
   align-items: center;
   gap: 12px;
   margin-bottom: 10px;
-  flex-wrap: wrap;
 }
 
 .lc-filter {
-  flex: 1 1 220px;
-  min-width: 160px;
+  flex: 1 1 160px;
+  min-width: 0;
   padding: 6px 10px;
   border: 1px solid var(--lc-border);
   border-radius: var(--lc-radius);
@@ -106,158 +356,144 @@ body {
   font: inherit;
 }
 
-.lc-filter:focus {
-  outline: 2px solid var(--lc-accent);
-  outline-offset: 1px;
-}
-
-.lc-count {
-  color: var(--lc-text-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
 .lc-table-wrap {
   overflow: auto;
   border: 1px solid var(--lc-border);
   border-radius: var(--lc-radius);
   max-height: var(--lc-panel-max);
+  container-type: inline-size;
 }
 
-table.lc-table {
+.lc-nested {
+  max-height: min(320px, var(--lc-panel-max));
+}
+
+.lc-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
 }
 
-.lc-table thead th {
+.lc-table th {
   position: sticky;
   top: 0;
   z-index: 1;
+  padding: 0;
   background: var(--lc-bg-2);
+  box-shadow: inset 0 -1px var(--lc-border);
   text-align: left;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--lc-border);
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
 }
 
-.lc-table thead th:hover {
-  color: var(--lc-accent);
-}
-
-.lc-table thead th .lc-sort-arrow {
-  display: inline-block;
-  margin-left: 4px;
-  opacity: 0.6;
-  font-size: 10px;
-}
-
-.lc-table tbody td {
+.lc-sort {
+  width: 100%;
   padding: 7px 10px;
-  border-bottom: 1px solid var(--lc-border);
+  border: 0;
+  background: none;
+  color: var(--lc-text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lc-sort:hover {
+  color: var(--lc-text);
+}
+
+.lc-sort-arrow {
+  display: inline-block;
+  width: 12px;
+  margin-left: 3px;
+  font-size: 9px;
+}
+
+/* Keep numeric headings flush with their right-aligned numbers. */
+.lc-num .lc-sort {
+  display: flex;
+  flex-direction: row-reverse;
+}
+
+.lc-num .lc-sort-arrow {
+  margin: 0;
+}
+
+.lc-table td {
+  padding: 7px 10px;
+  border-top: 1px solid var(--lc-border);
   vertical-align: top;
-  max-width: 420px;
+  max-width: 320px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lc-table tbody tr:hover {
-  background: var(--lc-bg-2);
-}
-
-.lc-table tbody tr.lc-row-clickable {
-  cursor: pointer;
-}
-
-.lc-table tbody tr.lc-row-expanded {
-  background: var(--lc-bg-2);
-}
-
-.lc-mono {
-  font-family: var(--lc-font-mono);
-  font-size: 12px;
-}
-
-.lc-pill {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.6;
-}
-
-.lc-pill-true {
-  background: color-mix(in srgb, var(--lc-good) 18%, transparent);
-  color: var(--lc-good);
-}
-
-.lc-pill-false {
-  background: color-mix(in srgb, var(--lc-text-muted) 18%, transparent);
-  color: var(--lc-text-muted);
-}
-
-.lc-detail-cell {
-  background: var(--lc-bg);
-  padding: 10px 14px;
+.lc-table .lc-wrap {
+  min-width: 220px;
+  max-width: 420px;
   white-space: normal;
 }
 
-.lc-detail-loading {
-  color: var(--lc-text-muted);
-  font-size: 12px;
+.lc-wrap > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 
-.lc-record {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
+.lc-table .lc-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
-.lc-record th {
-  text-align: left;
-  vertical-align: top;
-  padding: 6px 12px 6px 0;
-  color: var(--lc-text-muted);
-  font-weight: 500;
-  white-space: nowrap;
-  width: 1%;
+.lc-table .lc-chips {
+  flex-wrap: nowrap;
 }
 
-.lc-record td {
-  padding: 6px 0;
-  word-break: break-word;
+.lc-table .lc-chip {
+  overflow-wrap: normal;
 }
 
-.lc-tree-wrap {
-  position: relative;
-}
-
-.lc-copy-btn {
-  position: absolute;
-  top: 0;
-  right: 0;
-  padding: 4px 10px;
-  font-size: 12px;
-  border: 1px solid var(--lc-border);
-  border-radius: var(--lc-radius);
-  background: var(--lc-bg-2);
-  color: var(--lc-text);
+.lc-row-clickable {
   cursor: pointer;
 }
 
-.lc-copy-btn:hover {
-  border-color: var(--lc-accent);
-  color: var(--lc-accent);
+.lc-row-clickable > td:first-child::before {
+  content: "▸";
+  display: inline-block;
+  width: 14px;
+  color: var(--lc-text-muted);
 }
 
-.lc-json {
+.lc-row-expanded > td:first-child::before {
+  content: "▾";
+}
+
+:is(.lc-row-clickable:hover, .lc-row-expanded) {
+  background: var(--lc-bg-2);
+}
+
+.lc-table .lc-detail-cell {
+  max-width: none;
+  padding: 12px 14px;
+  white-space: normal;
+  /* Clipping here would make the cell, not the table, the sticky container. */
+  overflow: visible;
+}
+
+/* Stay in the visible part of a table that scrolls sideways. */
+.lc-detail-cell > * {
+  position: sticky;
+  left: 14px;
+  width: calc(100cqi - 28px);
+}
+
+/* Text and JSON ---------------------------------------------------------- */
+
+.lc-panel {
   margin: 0;
-  padding: 14px;
-  padding-top: 38px;
+  padding: 12px 14px;
   background: var(--lc-bg-2);
   border: 1px solid var(--lc-border);
   border-radius: var(--lc-radius);
@@ -267,7 +503,12 @@ table.lc-table {
   max-height: var(--lc-panel-max);
 }
 
-.lc-json details {
+.lc-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lc-json details > div {
   margin-left: 14px;
 }
 
@@ -275,24 +516,21 @@ table.lc-table {
   cursor: pointer;
 }
 
-.lc-json summary:hover {
+.lc-json summary:hover,
+.lc-json-key {
   color: var(--lc-accent);
 }
 
-.lc-json .lc-json-key {
-  color: var(--lc-accent);
-}
-
-.lc-json .lc-json-string {
+.lc-json-string {
   color: var(--lc-good);
 }
 
-.lc-json .lc-json-num {
-  color: #b08800;
+.lc-json-num {
+  color: var(--lc-warn);
 }
 
-.lc-json .lc-json-bool,
-.lc-json .lc-json-null {
+.lc-json-bool,
+.lc-json-null {
   color: var(--lc-text-muted);
   font-style: italic;
 }

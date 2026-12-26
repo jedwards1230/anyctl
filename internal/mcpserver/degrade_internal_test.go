@@ -36,7 +36,7 @@ func TestStructuredContentDegradeWhenFilteredFails(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	orig := buildStructured
-	buildStructured = func(_ *manifest.Service, _ *command.Command, _ []byte, _ manifest.Output, _ output.Options) (*structuredResult, error) {
+	buildStructured = func(_ *manifest.Service, _ *command.Command, _ []byte, _ manifest.Output, _ output.Options, _ drilldownTools) (*structuredResult, error) {
 		return nil, fmt.Errorf("forced structured failure")
 	}
 	t.Cleanup(func() { buildStructured = orig })
@@ -62,7 +62,7 @@ func TestStructuredContentDegradeWhenFilteredFails(t *testing.T) {
 	tracer := noop.NewTracerProvider().Tracer("test")
 	cfg := manifest.Config{Secret: manifest.SecretResolver{Command: []string{"op", "read", "{ref}"}}}
 
-	result := executeAndRender(context.Background(), svc, c, nil, engine.Flags{}, cfg, tracer, &stderr)
+	result := executeAndRender(context.Background(), svc, c, nil, engine.Flags{}, nil, cfg, tracer, &stderr)
 
 	if result.IsError {
 		t.Fatalf("call must still succeed when the structured builder fails; got error: %v", result.Content)

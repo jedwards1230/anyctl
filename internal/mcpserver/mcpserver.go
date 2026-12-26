@@ -363,6 +363,7 @@ func BuildServer(
 		// a non-colliding service's prefix equals svc.Name, unchanged from before
 		// this selector mechanism existed.
 		prefix := selectorToolPrefix(selector)
+		drilldowns := make(drilldownTools)
 
 		for _, id := range command.SortedIDs(cmds) {
 			c := cmds[id]
@@ -399,11 +400,18 @@ func BuildServer(
 			srv.AddTool(
 				tool,
 				func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-					return handleCall(ctx, req, capturedSvc, capturedCmd, cfg, tracer, stderr)
+					return handleCall(ctx, req, capturedSvc, capturedCmd, drilldowns, cfg, tracer, stderr)
 				},
 			)
 			registered[capturedName] = true
+			// A row click must never mutate, and has only the row's id to pass.
+			// Write is no guide for a pipeline: one without a command-level
+			// method counts as a read even when its steps POST.
+			if !c.Write && len(c.Steps) == 0 && maxArgIndex(c) == 0 {
+				drilldowns[id] = capturedName
+			}
 		}
+		warnUnusableDrilldowns(stderr, svc.Name, cmds, drilldowns)
 
 		// Generic verbs: expose anyctl's write capability (and the jsonrpc
 		// `call`) as per-service MCP tools, mirroring the CLI's verb dispatch.
@@ -501,6 +509,7 @@ func handleCall(
 	req *mcp.CallToolRequest,
 	svc *manifest.Service,
 	c *command.Command,
+	drilldowns drilldownTools,
 	cfg manifest.Config,
 	tracer trace.Tracer,
 	stderr io.Writer,
@@ -534,7 +543,7 @@ func handleCall(
 		flags.Limit = limit
 	}
 
-	return executeAndRender(ctx, svc, c, args, flags, cfg, tracer, stderr), nil
+	return executeAndRender(ctx, svc, c, args, flags, drilldowns, cfg, tracer, stderr), nil
 }
 
 // commonFlags reads the universal MCP-layer inputs every tool takes.
@@ -587,7 +596,7 @@ func handleVerb(
 		return errorResult(err.Error()), nil
 	}
 
-	return executeAndRender(ctx, svc, c, nil, commonFlags(raw), cfg, tracer, stderr), nil
+	return executeAndRender(ctx, svc, c, nil, commonFlags(raw), nil, cfg, tracer, stderr), nil
 }
 
 // verbArgs maps the structured tool inputs of a generic-verb call to the
@@ -644,6 +653,7 @@ func executeAndRender(
 	c *command.Command,
 	args []string,
 	flags engine.Flags,
+	drilldowns drilldownTools,
 	cfg manifest.Config,
 	tracer trace.Tracer,
 	stderr io.Writer,
@@ -698,7 +708,7 @@ func executeAndRender(
 	// StructuredContent is additive (the text above is unchanged, always the
 	// fallback) and READ-tool only: a write tool's result stays text-only.
 	if !c.Write {
-		structured, structErr := buildStructured(svc, c, res.Body, res.Output, renderOpts)
+		structured, structErr := buildStructured(svc, c, res.Body, res.Output, renderOpts, drilldowns)
 		if structErr != nil {
 			// output.Render already succeeded against the SAME body/opts, so this
 			// should not happen in practice; degrade to text-only rather than
@@ -746,7 +756,7 @@ var buildStructured = buildStructuredContent
 // buildStructuredContent computes the StructuredContent wrapper for a
 // READ-tool result. result is the SAME value the text rendering is derived
 // from (output.Filtered mirrors output.Render's decode+jq path exactly).
-func buildStructuredContent(svc *manifest.Service, c *command.Command, body []byte, out manifest.Output, opts output.Options) (*structuredResult, error) {
+func buildStructuredContent(svc *manifest.Service, c *command.Command, body []byte, out manifest.Output, opts output.Options, drilldowns drilldownTools) (*structuredResult, error) {
 	val, err := output.Filtered(body, out, opts)
 	if err != nil {
 		return nil, err
@@ -757,20 +767,60 @@ func buildStructuredContent(svc *manifest.Service, c *command.Command, body []by
 			Service: svc.Name,
 			Command: c.ID,
 			Title:   toolTitle(svc.Name, c.ID, c.Help),
-			UI:      uiHints(c.UI),
+			UI:      uiHints(c.UI, drilldowns),
 		},
 	}, nil
+}
+
+// drilldownTools maps a service's command ids to the MCP tool names a View may
+// call for a row: registered single-request read commands taking exactly one argument.
+type drilldownTools map[string]string
+
+// drilldownRef is the wire form of a ui.drilldown hint. The manifest names a
+// command id; the View needs the registered tool name (which carries the
+// service or catalog prefix) and the argument that takes the row's id.
+type drilldownRef struct {
+	Tool string `json:"tool"`
+	Arg  string `json:"arg"`
+}
+
+// wireUI is the ui: block as sent to the View: the manifest's hints with
+// drilldown resolved. The outer Drilldown shadows the embedded one in JSON.
+type wireUI struct {
+	manifest.UI
+	Drilldown *drilldownRef `json:"drilldown,omitempty"`
 }
 
 // uiHints converts a manifest ui: block into the value that goes into
 // structuredContent.anyctl.ui: nil when the command declares no hints (the
 // zero value — including every generic-verb tool, which has no manifest
-// command at all), otherwise the hints object itself.
-func uiHints(ui manifest.UI) any {
+// command at all), otherwise the hints. A drilldown the View could not call is
+// left out, so rows are simply not clickable.
+func uiHints(ui manifest.UI, drilldowns drilldownTools) any {
 	if ui.IsZero() {
 		return nil
 	}
-	return ui
+	wire := wireUI{UI: ui}
+	if tool, ok := drilldowns[ui.Drilldown]; ok {
+		wire.Drilldown = &drilldownRef{Tool: tool, Arg: "arg0"}
+	}
+	return wire
+}
+
+// warnUnusableDrilldowns reports ui.drilldown hints that uiHints will drop.
+// Manifest validation accepts any string there, so this is the only place an
+// author learns that the hint does nothing.
+func warnUnusableDrilldowns(stderr io.Writer, svcName string, cmds map[string]*command.Command, drilldowns drilldownTools) {
+	if stderr == nil {
+		return
+	}
+	for _, id := range command.SortedIDs(cmds) {
+		target := cmds[id].UI.Drilldown
+		if _, ok := drilldowns[target]; target == "" || ok || cmds[id].MCPIgnore {
+			continue
+		}
+		_, _ = fmt.Fprintf(stderr, "mcp: %s_%s: ignoring ui.drilldown %q: not a registered single-request read command of this service with exactly one argument\n", svcName, id, target)
+	}
 }
 
 // verbExample derives a service-specific example for the generic-verb tool

@@ -1,15 +1,31 @@
 /**
- * @file Pure, host-agnostic rendering logic for the universal anyctl result
- * View: shape-adaptive table / record / tree renderers.
+ * @file Host-agnostic rendering for the universal anyctl result View.
  *
- * Nothing in this module talks to the MCP Apps SDK directly — it only needs
- * a DOM container, the already-extracted `result` value, optional `ui` hints,
- * and a small `RenderHost` abstraction for the table drilldown feature. That
- * keeps it reusable for both the real app (main.ts, wired to app.connect())
- * and ad-hoc manual/visual testing with mocked data.
+ * Any JSON value goes in; the shape decides the layout. An object becomes a
+ * list of labelled fields with a section per nested value, a list of objects
+ * becomes a table, a list of scalars becomes chips, and anything else falls
+ * back to a JSON tree. Labels, units and colours come from format.ts, so
+ * nothing here knows about a particular service.
+ *
+ * Nothing in this module talks to the MCP Apps SDK directly: it needs a DOM
+ * container, the already-extracted `result` value, optional `ui` hints, and a
+ * small `RenderHost` for the actions only a host can perform.
  */
 
-import type { UiHints, ViewKind } from "./types";
+import {
+  findProblems,
+  formatValue,
+  guessPrimary,
+  humanizeKey,
+  isEmpty,
+  isIdLikeKey,
+  isPlainObject,
+  orderKeys,
+  toneFor,
+  type Problem,
+  type Tone,
+} from "./format";
+import type { Drilldown, UiHints } from "./types";
 
 export interface DrilldownOutcome {
   ok: boolean;
@@ -19,8 +35,10 @@ export interface DrilldownOutcome {
 }
 
 export interface RenderHost {
-  /** Call a server tool by id with the given arguments. Must never throw. */
+  /** Call a server tool by name with the given arguments. Must never throw. */
   callTool(name: string, args: Record<string, unknown>): Promise<DrilldownOutcome>;
+  /** Open a link outside the sandboxed frame. Absent = plain anchor behaviour. */
+  openLink?(url: string): void;
 }
 
 const NOOP_HOST: RenderHost = {
@@ -29,6 +47,23 @@ const NOOP_HOST: RenderHost = {
   },
 };
 
+/** Nested records deeper than this are shown as a JSON tree. */
+const MAX_SECTION_DEPTH = 3;
+/** A table this short is read, not searched, so it gets no filter box. */
+const FILTER_MIN_ROWS = 6;
+const MAX_CHIPS = 30;
+const MAX_CELL_CHIPS = 3;
+const MAX_PROBLEMS = 6;
+/** Table text longer than this wraps; past the second limit it is cut off. */
+const WRAP_CHARS = 40;
+const CLAMP_CHARS = 120;
+
+type Row = Record<string, unknown>;
+
+// ---------------------------------------------------------------------------
+// Entry points
+// ---------------------------------------------------------------------------
+
 export function renderResult(
   container: HTMLElement,
   result: unknown,
@@ -36,20 +71,11 @@ export function renderResult(
   title: string | undefined,
   host: RenderHost = NOOP_HOST,
 ): void {
-  container.innerHTML = "";
   try {
-    const wrapper = document.createElement("div");
-    wrapper.className = "lc-view";
-
-    if (title) {
-      const h = document.createElement("h1");
-      h.className = "lc-title";
-      h.textContent = title;
-      wrapper.appendChild(h);
-    }
-
-    wrapper.appendChild(renderBody(result, hints ?? undefined, host));
-    container.appendChild(wrapper);
+    const formatted = renderBody(result, hints ?? undefined, host);
+    container.replaceChildren(
+      el("div", "lc-view", renderHeader(result, title, formatted), formatted),
+    );
   } catch (err) {
     renderErrorState(container, err);
   }
@@ -57,511 +83,585 @@ export function renderResult(
 
 /**
  * Fallback for when there's no structuredContent at all (older tool result)
- * and the text content isn't JSON — just show it as readable text instead of
+ * and the text content isn't JSON: show it as readable text instead of
  * guessing at structure.
  */
 export function renderTextResult(container: HTMLElement, text: string, title?: string): void {
-  container.innerHTML = "";
-  const wrapper = document.createElement("div");
-  wrapper.className = "lc-view";
-
-  if (title) {
-    const h = document.createElement("h1");
-    h.className = "lc-title";
-    h.textContent = title;
-    wrapper.appendChild(h);
-  }
-
-  const pre = document.createElement("pre");
-  pre.className = "lc-json";
-  pre.style.whiteSpace = "pre-wrap";
-  pre.textContent = text;
-  wrapper.appendChild(pre);
-
-  container.appendChild(wrapper);
+  const view = el("div", "lc-view");
+  if (title) view.append(el("h1", "lc-title", title));
+  view.append(renderText(text));
+  container.replaceChildren(view);
 }
 
 export function renderErrorState(container: HTMLElement, err: unknown): void {
-  container.innerHTML = "";
-  const box = document.createElement("div");
-  box.className = "lc-error";
-
-  const msg = document.createElement("div");
-  msg.textContent = "Couldn't render this result.";
-  box.appendChild(msg);
-
-  const detail = document.createElement("pre");
-  detail.textContent = err instanceof Error ? err.message : String(err);
-  box.appendChild(detail);
-
-  container.appendChild(box);
+  container.replaceChildren(
+    el(
+      "div",
+      "lc-error",
+      el("div", "", "Couldn't render this result."),
+      el("pre", "", err instanceof Error ? err.message : String(err)),
+    ),
+  );
 }
 
-function renderEmptyState(message: string): HTMLElement {
-  const el = document.createElement("div");
-  el.className = "lc-empty";
-  el.textContent = message;
-  return el;
+/**
+ * One header per result: the title (small, because hosts usually show it too)
+ * and the JSON actions, which used to repeat on every nested value.
+ */
+function renderHeader(result: unknown, title: string | undefined, formatted: HTMLElement): HTMLElement {
+  const header = el("header", "lc-header");
+  if (title) header.append(el("h1", "lc-title", title));
+  if (result === null || result === undefined) return header;
+
+  const actions = el("div", "lc-actions");
+  // A result that is already a JSON tree has nothing to toggle to.
+  if (!formatted.classList.contains("lc-json")) {
+    let tree: HTMLElement | undefined;
+    const toggle = button("lc-btn", "JSON", () => {
+      const showJson = toggle.getAttribute("aria-pressed") !== "true";
+      toggle.setAttribute("aria-pressed", String(showJson));
+      tree ??= renderTree(result);
+      if (showJson) formatted.replaceWith(tree);
+      else tree.replaceWith(formatted);
+    });
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.title = "Show the raw JSON";
+    actions.append(toggle);
+  }
+  const copy = button("lc-btn", "Copy", () => void copyToClipboard(result, copy));
+  copy.title = "Copy the result as JSON";
+  actions.append(copy);
+  header.append(actions);
+  return header;
 }
 
 // ---------------------------------------------------------------------------
-// Shape detection
+// Shape dispatch
 // ---------------------------------------------------------------------------
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isArrayOfObjects(value: unknown): value is Record<string, unknown>[] {
+function isRowList(value: unknown): value is Row[] {
   return Array.isArray(value) && value.length > 0 && value.every(isPlainObject);
 }
 
-function resolveViewKind(result: unknown, hints?: UiHints): ViewKind {
-  if (hints?.view === "table" || hints?.view === "record" || hints?.view === "tree") {
-    return hints.view;
-  }
-  if (Array.isArray(result)) {
-    return isArrayOfObjects(result) || result.length === 0 ? "table" : "tree";
-  }
-  if (isPlainObject(result)) {
-    return "record";
-  }
-  return "tree";
+function isScalarList(value: unknown): value is unknown[] {
+  return Array.isArray(value) && value.every((v) => typeof v !== "object" || v === null);
 }
 
 function renderBody(result: unknown, hints: UiHints | undefined, host: RenderHost): HTMLElement {
-  if (result === null || result === undefined) {
-    return renderEmptyState("No data.");
+  if (result === null || result === undefined) return renderEmptyState("No data.");
+  if (hints?.view === "tree") return renderTree(result);
+  if (hints?.view === "table" && Array.isArray(result)) {
+    const rows = result.filter(isPlainObject);
+    if (rows.length > 0) return renderTable(rows, hints, host, 0);
   }
+  // Any other hint names a layout this shape can't take; the shape wins.
 
-  const view = resolveViewKind(result, hints);
-
-  switch (view) {
-    case "table": {
-      if (!Array.isArray(result)) {
-        // Hint forced "table" on a non-array — degrade to tree rather than crash.
-        return renderTree(result);
-      }
-      return renderTable(result, hints, host);
-    }
-    case "record": {
-      if (!isPlainObject(result)) {
-        return renderTree(result);
-      }
-      return renderRecord(result);
-    }
-    case "tree":
-    default:
-      return renderTree(result);
-  }
+  if (Array.isArray(result) && result.length === 0) return renderEmptyState("No results.");
+  if (isRowList(result)) return renderTable(result, hints, host, 0);
+  if (isScalarList(result)) return renderScalarList("", result, host);
+  if (isPlainObject(result)) return renderRootRecord(result, hints, host);
+  if (typeof result === "string") return renderText(result);
+  if (typeof result === "object") return renderTree(result);
+  return el("div", "lc-scalar", formatValue("", result).text);
 }
 
-// ---------------------------------------------------------------------------
-// Table view
-// ---------------------------------------------------------------------------
+function renderRootRecord(obj: Row, hints: UiHints | undefined, host: RenderHost): HTMLElement {
+  if (Object.values(obj).every(isEmpty)) return renderRecord(obj, hints, host, 0);
 
-function unionKeys(rows: Record<string, unknown>[]): string[] {
-  const seen = new Set<string>();
-  const order: string[] = [];
-  for (const row of rows) {
-    for (const key of Object.keys(row)) {
-      if (!seen.has(key)) {
-        seen.add(key);
-        order.push(key);
-      }
-    }
+  const wrap = el("div", "lc-root");
+  const problems = findProblems(obj);
+  // In a short flat record the red field is already in plain sight.
+  if (Object.keys(obj).length > FILTER_MIN_ROWS || problems.some((p) => p.path.length > 1)) {
+    if (problems.length > 0) wrap.append(renderProblems(problems));
   }
-  return order;
+  wrap.append(renderRecord(obj, hints, host, 0));
+  return wrap;
 }
 
-function isIdLikeColumn(col: string): boolean {
-  return /(^id$|_id$|^uuid$|^guid$)/i.test(col);
-}
-
-function isBadgeColumn(col: string, hints: UiHints | undefined): boolean {
-  return hints?.badges?.[col] === "bool";
-}
-
-function cellValue(row: Record<string, unknown>, col: string): unknown {
-  return row[col];
-}
-
-function formatScalar(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
+function renderProblems(problems: Problem[]): HTMLElement {
+  const worst = problems.some((p) => p.tone === "bad") ? "bad" : "warn";
+  const list = el("ul", `lc-problems lc-problems-${worst}`);
+  list.setAttribute("aria-label", "Needs attention");
+  for (const p of problems.slice(0, MAX_PROBLEMS)) {
+    list.append(el("li", `lc-tone-${p.tone}`, el("strong", "", p.path.join(" › ")), `: ${p.text}`));
   }
-}
-
-function renderTable(rows: unknown[], hints: UiHints | undefined, host: RenderHost): HTMLElement {
-  const objRows = rows.filter(isPlainObject);
-
-  if (objRows.length === 0) {
-    return renderEmptyState("No results.");
+  if (problems.length > MAX_PROBLEMS) {
+    list.append(el("li", "", `${problems.length - MAX_PROBLEMS} more below`));
   }
-
-  const columns =
-    hints?.columns && hints.columns.length > 0 ? hints.columns : unionKeys(objRows);
-
-  const root = document.createElement("div");
-
-  const toolbar = document.createElement("div");
-  toolbar.className = "lc-toolbar";
-
-  const filterInput = document.createElement("input");
-  filterInput.type = "search";
-  filterInput.placeholder = "Filter…";
-  filterInput.className = "lc-filter";
-  filterInput.setAttribute("aria-label", "Filter rows");
-
-  const count = document.createElement("span");
-  count.className = "lc-count";
-
-  toolbar.appendChild(filterInput);
-  toolbar.appendChild(count);
-  root.appendChild(toolbar);
-
-  const tableWrap = document.createElement("div");
-  tableWrap.className = "lc-table-wrap";
-  root.appendChild(tableWrap);
-
-  const table = document.createElement("table");
-  table.className = "lc-table";
-  tableWrap.appendChild(table);
-
-  const thead = document.createElement("thead");
-  const headRow = document.createElement("tr");
-  table.appendChild(thead);
-  thead.appendChild(headRow);
-
-  const tbody = document.createElement("tbody");
-  table.appendChild(tbody);
-
-  let sortBy = hints?.sort?.by && columns.includes(hints.sort.by) ? hints.sort.by : undefined;
-  let sortDir: "asc" | "desc" = hints?.sort?.dir === "desc" ? "desc" : "asc";
-  let filterText = "";
-  let expandedRowIndex: number | null = null;
-
-  const ths = new Map<string, HTMLTableCellElement>();
-  for (const col of columns) {
-    const th = document.createElement("th");
-    th.dataset.col = col;
-    const label = document.createElement("span");
-    label.textContent = col;
-    th.appendChild(label);
-    const arrow = document.createElement("span");
-    arrow.className = "lc-sort-arrow";
-    th.appendChild(arrow);
-    th.addEventListener("click", () => {
-      if (sortBy === col) {
-        sortDir = sortDir === "asc" ? "desc" : "asc";
-      } else {
-        sortBy = col;
-        sortDir = "asc";
-      }
-      expandedRowIndex = null;
-      renderRows();
-    });
-    headRow.appendChild(th);
-    ths.set(col, th);
-  }
-
-  filterInput.addEventListener("input", () => {
-    filterText = filterInput.value.trim().toLowerCase();
-    expandedRowIndex = null;
-    renderRows();
-  });
-
-  function matchesFilter(row: Record<string, unknown>): boolean {
-    if (!filterText) return true;
-    return columns.some((col) => formatScalar(cellValue(row, col)).toLowerCase().includes(filterText));
-  }
-
-  function sortedFilteredRows(): { row: Record<string, unknown>; index: number }[] {
-    const indexed = objRows.map((row, index) => ({ row, index }));
-    const filtered = indexed.filter(({ row }) => matchesFilter(row));
-    if (!sortBy) return filtered;
-    const col = sortBy;
-    const dir = sortDir === "desc" ? -1 : 1;
-    return [...filtered].sort((a, b) => {
-      const av = cellValue(a.row, col);
-      const bv = cellValue(b.row, col);
-      if (av === bv) return 0;
-      if (av === null || av === undefined) return 1;
-      if (bv === null || bv === undefined) return -1;
-      if (typeof av === "number" && typeof bv === "number") return (av - bv) * dir;
-      return formatScalar(av).localeCompare(formatScalar(bv)) * dir;
-    });
-  }
-
-  function renderRows(): void {
-    for (const [col, th] of ths) {
-      const arrow = th.querySelector(".lc-sort-arrow")!;
-      arrow.textContent = sortBy === col ? (sortDir === "asc" ? "▲" : "▼") : "";
-    }
-
-    const visible = sortedFilteredRows();
-    count.textContent = `${visible.length} of ${objRows.length} row${objRows.length === 1 ? "" : "s"}`;
-
-    tbody.innerHTML = "";
-    for (const { row, index } of visible) {
-      const tr = document.createElement("tr");
-      tr.dataset.rowIndex = String(index);
-      const drilldown = hints?.drilldown;
-      const rowId = row["id"];
-      const canDrilldown = Boolean(drilldown) && rowId !== undefined && rowId !== null;
-      if (canDrilldown) {
-        tr.classList.add("lc-row-clickable");
-      }
-      if (expandedRowIndex === index) {
-        tr.classList.add("lc-row-expanded");
-      }
-
-      for (const col of columns) {
-        const td = document.createElement("td");
-        const value = cellValue(row, col);
-        if (isBadgeColumn(col, hints) || typeof value === "boolean") {
-          td.appendChild(renderPill(Boolean(value)));
-        } else {
-          td.textContent = formatScalar(value);
-          if (isIdLikeColumn(col)) {
-            td.classList.add("lc-mono");
-          }
-        }
-        tr.appendChild(td);
-      }
-
-      if (canDrilldown) {
-        tr.addEventListener("click", () => {
-          expandedRowIndex = expandedRowIndex === index ? null : index;
-          // renderRows() rebuilds the whole tbody (tbody.innerHTML = ""), which
-          // detaches this closure's `tr` from the document — `after()` on a
-          // detached node is a silent no-op. Re-query the freshly rendered row
-          // by its stable data-row-index instead of reusing the stale `tr`.
-          renderRows();
-          if (expandedRowIndex === index) {
-            const freshRow = tbody.querySelector<HTMLTableRowElement>(
-              `tr[data-row-index="${index}"]`,
-            );
-            if (freshRow) {
-              void loadDrilldown(freshRow, columns.length, drilldown!, rowId);
-            }
-          }
-        });
-      }
-
-      tbody.appendChild(tr);
-    }
-  }
-
-  async function loadDrilldown(
-    afterRow: HTMLTableRowElement,
-    colSpan: number,
-    toolName: string,
-    id: unknown,
-  ): Promise<void> {
-    const detailRow = document.createElement("tr");
-    const cell = document.createElement("td");
-    cell.colSpan = colSpan;
-    cell.className = "lc-detail-cell";
-    const loading = document.createElement("div");
-    loading.className = "lc-detail-loading";
-    loading.textContent = "Loading…";
-    cell.appendChild(loading);
-    detailRow.appendChild(cell);
-    afterRow.after(detailRow);
-
-    try {
-      const outcome = await host.callTool(toolName, { id });
-      cell.innerHTML = "";
-      if (!outcome.ok) {
-        const err = document.createElement("div");
-        err.className = "lc-detail-loading";
-        err.textContent = outcome.errorMessage ?? "Drilldown failed.";
-        cell.appendChild(err);
-        return;
-      }
-      const detail = isPlainObject(outcome.value) ? renderRecord(outcome.value) : renderTree(outcome.value);
-      cell.appendChild(detail);
-    } catch (err) {
-      cell.innerHTML = "";
-      const errEl = document.createElement("div");
-      errEl.className = "lc-detail-loading";
-      errEl.textContent = err instanceof Error ? err.message : String(err);
-      cell.appendChild(errEl);
-    }
-  }
-
-  renderRows();
-  return root;
-}
-
-function renderPill(value: boolean): HTMLElement {
-  const span = document.createElement("span");
-  span.className = `lc-pill ${value ? "lc-pill-true" : "lc-pill-false"}`;
-  span.textContent = value ? "true" : "false";
-  return span;
+  return list;
 }
 
 // ---------------------------------------------------------------------------
 // Record view
 // ---------------------------------------------------------------------------
 
-function renderRecord(obj: Record<string, unknown>): HTMLElement {
-  const keys = Object.keys(obj);
-  if (keys.length === 0) {
-    return renderEmptyState("No data.");
-  }
+/**
+ * Flat fields first as label/value lines, then one section per nested value,
+ * then a single line naming the empty fields.
+ */
+function renderRecord(
+  obj: Row,
+  hints: UiHints | undefined,
+  host: RenderHost,
+  depth: number,
+): HTMLElement {
+  const present = Object.keys(obj).filter((k) => !isEmpty(obj[k]));
+  const empty = Object.keys(obj).filter((k) => isEmpty(obj[k]));
+  const primary = pickPrimary(present, hints);
 
-  const table = document.createElement("table");
-  table.className = "lc-record";
-  const tbody = document.createElement("tbody");
-  table.appendChild(tbody);
+  const root = el("div", "lc-record");
+  const fields = el("dl", "lc-fields");
+  const cards = el("div", "lc-cards");
+  const sections: HTMLElement[] = [];
 
-  for (const key of keys) {
+  for (const key of orderKeys(present, primary)) {
     const value = obj[key];
-    const tr = document.createElement("tr");
-    const th = document.createElement("th");
-    th.textContent = key;
-    const td = document.createElement("td");
-
-    if (typeof value === "boolean") {
-      td.appendChild(renderPill(value));
-    } else if (isPlainObject(value) || Array.isArray(value)) {
-      td.appendChild(renderTree(value));
-    } else if (isIdLikeColumn(key)) {
-      td.classList.add("lc-mono");
-      td.textContent = formatScalar(value);
-    } else {
-      td.textContent = formatScalar(value);
+    if (isInlineValue(value)) {
+      const formatted = formatValue(key, value);
+      const dd = el("dd", key === primary ? "lc-primary" : "", renderValue(key, value, host));
+      fields.append(labelled("dt", key, formatted.unitInText), dd);
+      continue;
     }
-
-    tr.appendChild(th);
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    const heading = labelled("h2", key);
+    if (Array.isArray(value)) heading.append(el("span", "lc-count", String(value.length)));
+    const body = renderNested(key, value, host, depth + 1);
+    const section = el("section", "lc-section", heading, body);
+    // A small flat object reads best as a card next to its siblings.
+    if (isPlainObject(value) && Object.values(value).every(isInlineValue)) cards.append(section);
+    else sections.push(section);
   }
 
-  return table;
+  if (fields.childElementCount > 0) root.append(fields);
+  if (cards.childElementCount > 0) root.append(cards);
+  root.append(...sections);
+  if (empty.length > 0) {
+    root.append(el("p", "lc-empty-fields", `Empty: ${empty.map((k) => humanizeKey(k)).join(", ")}`));
+  }
+  if (root.childElementCount === 0) return renderEmptyState("No data.");
+  return root;
+}
+
+/** Fits on a field's own line: a scalar, or a list of short scalars. */
+function isInlineValue(value: unknown): boolean {
+  return isScalarList(value) || typeof value !== "object" || value === null;
+}
+
+function renderNested(key: string, value: unknown, host: RenderHost, depth: number): HTMLElement {
+  if (depth > MAX_SECTION_DEPTH) return renderTree(value);
+  if (isRowList(value)) return renderTable(value, undefined, host, depth);
+  if (isPlainObject(value)) return renderRecord(value, undefined, host, depth);
+  if (isScalarList(value)) return renderScalarList(key, value, host);
+  return renderTree(value);
+}
+
+function pickPrimary(keys: string[], hints: UiHints | undefined): string | undefined {
+  return hints?.primary && keys.includes(hints.primary) ? hints.primary : guessPrimary(keys);
 }
 
 // ---------------------------------------------------------------------------
-// Tree / JSON view
+// Table view
 // ---------------------------------------------------------------------------
 
-function renderTree(value: unknown): HTMLElement {
-  const wrap = document.createElement("div");
-  wrap.className = "lc-tree-wrap";
+function unionKeys(rows: Row[]): string[] {
+  return [...new Set(rows.flatMap((row) => Object.keys(row)))];
+}
 
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "lc-copy-btn";
-  copyBtn.textContent = "Copy JSON";
-  copyBtn.addEventListener("click", () => {
-    void copyToClipboard(value, copyBtn);
+function pickColumns(
+  rows: Row[],
+  hints: UiHints | undefined,
+): { columns: string[]; hidden: string[]; primary: string | undefined } {
+  const keys = unionKeys(rows);
+  // Hinted columns describe the manifest's own filter. A caller can pass a
+  // different one, and then none of them may exist: fall back to the data.
+  if (hints?.columns?.some((c) => keys.includes(c))) {
+    return { columns: hints.columns, hidden: [], primary: pickPrimary(hints.columns, hints) };
+  }
+  const filled = keys.filter((k) => rows.some((row) => !isEmpty(row[k])));
+  const primary = pickPrimary(filled, hints);
+  if (filled.length === 0) return { columns: keys, hidden: [], primary };
+  return {
+    // {"type": "error"} is the point of a health check, so it goes up front.
+    columns: orderKeys(filled, primary, (k) =>
+      rows.some((row) => typeof row[k] === "string" && isShortProblem(k, row[k])),
+    ),
+    hidden: keys.filter((k) => !filled.includes(k)),
+    primary,
+  };
+}
+
+function isShortProblem(key: string, value: unknown): boolean {
+  const tone = toneFor(key, value);
+  return (tone === "bad" || tone === "warn") && String(value).length <= 24;
+}
+
+function rowId(row: Row): unknown {
+  return row["id"] ?? row["Id"] ?? row["ID"];
+}
+
+function compareValues(a: unknown, b: unknown): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return cellText(a).localeCompare(cellText(b), undefined, { numeric: true });
+}
+
+function cellText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+function renderTable(
+  rows: Row[],
+  hints: UiHints | undefined,
+  host: RenderHost,
+  depth: number,
+): HTMLElement {
+  const { columns, hidden, primary } = pickColumns(rows, hints);
+  const drilldown = typeof hints?.drilldown?.tool === "string" ? hints.drilldown : undefined;
+
+  let sortBy = hints?.sort?.by && columns.includes(hints.sort.by) ? hints.sort.by : undefined;
+  let sortDir: "asc" | "desc" = hints?.sort?.dir === "desc" ? "desc" : "asc";
+  let filterText = "";
+
+  const root = el("div", "lc-table-view");
+  const count = el("span", "lc-count");
+  count.setAttribute("aria-live", "polite");
+  if (rows.length >= FILTER_MIN_ROWS) {
+    const input = el("input", "lc-filter");
+    input.type = "search";
+    input.placeholder = "Filter…";
+    input.setAttribute("aria-label", "Filter rows");
+    input.addEventListener("input", () => {
+      filterText = input.value.trim().toLowerCase();
+      renderRows();
+    });
+    root.append(el("div", "lc-toolbar", input, count));
+  } else if (depth === 0) {
+    root.append(el("div", "lc-toolbar", count));
+  }
+
+  const tbody = el("tbody");
+  const headRow = el("tr");
+  const headers = new Map<string, HTMLTableCellElement>();
+  for (const col of columns) {
+    const filled = rows.map((r) => r[col]).filter((v) => !isEmpty(v));
+    const numeric = filled.length > 0 && filled.every((v) => typeof v === "number");
+    // Drop "_gb" from the heading only when every cell prints its own unit.
+    const unitInCells = numeric && filled.every((v) => formatValue(col, v).unitInText);
+    const sortButton = button("lc-sort", "", () => {
+      sortDir = sortBy === col && sortDir === "asc" ? "desc" : "asc";
+      sortBy = col;
+      renderRows();
+    });
+    sortButton.append(labelled("span", col, unitInCells), el("span", "lc-sort-arrow"));
+    const th = el("th", numeric ? "lc-num" : "", sortButton);
+    th.scope = "col";
+    headers.set(col, th);
+    headRow.append(th);
+  }
+  const wrap = el(
+    "div",
+    depth === 0 ? "lc-table-wrap" : "lc-table-wrap lc-nested",
+    el("table", "lc-table", el("thead", "", headRow), tbody),
+  );
+  root.append(wrap);
+  if (hidden.length > 0) {
+    root.append(
+      el("p", "lc-empty-fields", `Empty in every row: ${hidden.map((k) => humanizeKey(k)).join(", ")}`),
+    );
+  }
+
+  function visibleRows(): Row[] {
+    const shown = filterText
+      ? rows.filter((row) =>
+          columns.some((col) =>
+            `${cellText(row[col])}\n${formatValue(col, row[col]).text}`.toLowerCase().includes(filterText),
+          ),
+        )
+      : rows;
+    if (sortBy === undefined) return shown;
+    const col = sortBy;
+    const dir = sortDir === "desc" ? -1 : 1;
+    return [...shown].sort((a, b) => {
+      // Empty cells stay last in both directions.
+      const gap = Number(isEmpty(a[col])) - Number(isEmpty(b[col]));
+      return gap !== 0 ? gap : compareValues(a[col], b[col]) * dir;
+    });
+  }
+
+  function renderRows(): void {
+    for (const [col, th] of headers) {
+      const active = sortBy === col;
+      th.querySelector(".lc-sort-arrow")!.textContent = active ? (sortDir === "asc" ? "▲" : "▼") : "";
+      if (active) th.setAttribute("aria-sort", sortDir === "asc" ? "ascending" : "descending");
+      else th.removeAttribute("aria-sort");
+    }
+    const visible = visibleRows();
+    const total = `${rows.length} row${rows.length === 1 ? "" : "s"}`;
+    count.textContent = visible.length === rows.length ? total : `${visible.length} of ${total}`;
+    tbody.replaceChildren(...visible.map(renderRow));
+  }
+
+  function renderRow(row: Row): HTMLTableRowElement {
+    const tr = el("tr");
+    for (const col of columns) {
+      const value = row[col];
+      const td = el("td", typeof value === "number" ? "lc-num" : "");
+      if (col === primary) td.classList.add("lc-primary");
+      if (typeof value === "string" && value.length > WRAP_CHARS && /\s/.test(value)) {
+        td.classList.add("lc-wrap");
+      }
+      td.append(
+        hints?.badges?.[col] === "bool" && !isEmpty(value)
+          ? renderPill(col, Boolean(value))
+          : renderCell(col, value, host),
+      );
+      tr.append(td);
+    }
+    const load = detailLoader(row, drilldown, host, depth);
+    if (load) makeExpandable(tr, columns.length, load);
+    return tr;
+  }
+
+  renderRows();
+  return root;
+}
+
+/**
+ * What opening a row shows: the drilldown tool's result when the manifest
+ * names one, else the row itself when a cell had to be shortened.
+ */
+function detailLoader(
+  row: Row,
+  drilldown: Drilldown | undefined,
+  host: RenderHost,
+  depth: number,
+): (() => Promise<HTMLElement>) | undefined {
+  const id = rowId(row);
+  if (drilldown && !isEmpty(id)) {
+    return async () => {
+      // Tool arguments are declared as strings, whatever type the id has.
+      const outcome = await host.callTool(drilldown.tool, { [drilldown.arg]: String(id) });
+      if (!outcome.ok) throw new Error(outcome.errorMessage ?? "Drilldown failed.");
+      return renderBody(outcome.value, undefined, host);
+    };
+  }
+  if (Object.values(row).some(isShortened)) {
+    return async () => renderRecord(row, undefined, host, depth + 1);
+  }
+  return undefined;
+}
+
+function isShortened(value: unknown): boolean {
+  if (typeof value === "string") return value.length > CLAMP_CHARS;
+  return !isInlineValue(value) || (Array.isArray(value) && value.length > MAX_CELL_CHIPS);
+}
+
+function makeExpandable(tr: HTMLTableRowElement, colSpan: number, load: () => Promise<HTMLElement>): void {
+  let detail: HTMLTableRowElement | undefined;
+
+  const toggle = (): void => {
+    if (detail) {
+      detail.remove();
+      detail = undefined;
+    } else {
+      const cell = el("td", "lc-detail-cell", el("div", "lc-muted", "Loading…"));
+      cell.colSpan = colSpan;
+      detail = el("tr", "", cell);
+      tr.after(detail);
+      load().then(
+        (content) => cell.replaceChildren(content),
+        (err: unknown) =>
+          cell.replaceChildren(
+            el("div", "lc-tone-bad", err instanceof Error ? err.message : String(err)),
+          ),
+      );
+    }
+    tr.classList.toggle("lc-row-expanded", detail !== undefined);
+    tr.setAttribute("aria-expanded", String(detail !== undefined));
+  };
+
+  tr.classList.add("lc-row-clickable");
+  tr.tabIndex = 0;
+  tr.setAttribute("aria-expanded", "false");
+  tr.addEventListener("click", (ev) => {
+    // Links and "+N more" inside the row keep their own behaviour.
+    if (!(ev.target instanceof Element && ev.target.closest("a, button"))) toggle();
   });
-  wrap.appendChild(copyBtn);
+  tr.addEventListener("keydown", (ev) => {
+    if (ev.target === tr && (ev.key === "Enter" || ev.key === " ")) {
+      ev.preventDefault();
+      toggle();
+    }
+  });
+}
 
-  const pre = document.createElement("div");
-  pre.className = "lc-json";
-  pre.appendChild(buildJsonNode(value, 0));
-  wrap.appendChild(pre);
+/** One table cell: like renderValue, but always a single line. */
+function renderCell(key: string, value: unknown, host: RenderHost): Node {
+  if (isEmpty(value)) return el("span", "lc-muted", "–");
+  if (isScalarList(value)) return renderChips(key, value, MAX_CELL_CHIPS);
+  if (Array.isArray(value)) return el("span", "lc-muted", `${value.length} items`);
+  if (isPlainObject(value)) {
+    const text = Object.entries(value)
+      .filter(([, v]) => !isEmpty(v) && typeof v !== "object")
+      .map(([k, v]) => `${humanizeKey(k)}: ${formatValue(k, v).text}`)
+      .join(" · ");
+    return el("span", "lc-muted", text || `${Object.keys(value).length} fields`);
+  }
+  const node = renderValue(key, value, host);
+  // The cell cuts long text off, so the tooltip has to carry all of it.
+  if (node instanceof HTMLElement && !node.title) node.title = node.textContent ?? "";
+  return node;
+}
 
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+function renderValue(key: string, value: unknown, host: RenderHost): HTMLElement {
+  if (isScalarList(value)) return renderScalarList(key, value, host);
+
+  const { text, title, href } = formatValue(key, value);
+  if (href !== undefined) return renderLink(href, host);
+
+  const tone = toneFor(key, value);
+  // Short statuses are pills; an error message is a sentence, so just coloured.
+  if (tone !== undefined && (typeof value === "boolean" || text.length <= 24)) {
+    return renderPill(key, value);
+  }
+  const span = el("span", tone ? `lc-tone-${tone}` : "", text);
+  if (isIdLikeKey(key)) span.classList.add("lc-mono");
+  if (title !== undefined) span.title = title;
+  return span;
+}
+
+function renderPill(key: string, value: unknown): HTMLElement {
+  const tone: Tone = toneFor(key, value) ?? "neutral";
+  const pill = el("span", `lc-pill lc-pill-${tone}`, formatValue(key, value).text);
+  if (value === false && tone === "neutral") pill.classList.add("lc-pill-off");
+  return pill;
+}
+
+function renderLink(url: string, host: RenderHost): HTMLElement {
+  const a = el("a", "lc-link", url.replace(/^https?:\/\//i, ""));
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.title = url;
+  const open = host.openLink;
+  if (open) {
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      open(url);
+    });
+  }
+  return a;
+}
+
+/** Short values as chips, long ones (log lines, paths) one per line. */
+function renderScalarList(key: string, values: unknown[], host: RenderHost): HTMLElement {
+  if (values.some((v) => typeof v === "string" && v.length > 48)) {
+    return el("ul", "lc-lines", ...values.map((v) => el("li", "", renderValue("", v, host))));
+  }
+  return renderChips(key, values, MAX_CHIPS, true);
+}
+
+function renderChips(key: string, values: unknown[], max: number, expandable = false): HTMLElement {
+  const chip = (v: unknown): HTMLElement => el("span", "lc-chip", formatValue(key, v).text || "–");
+  const wrap = el("span", "lc-chips", ...values.slice(0, max).map(chip));
+  const rest = values.slice(max);
+  if (rest.length === 0) return wrap;
+  if (expandable) {
+    const more = button("lc-btn", `+${rest.length} more`, () => more.replaceWith(...rest.map(chip)));
+    wrap.append(more);
+  } else {
+    wrap.append(el("span", "lc-muted", `+${rest.length}`));
+    wrap.title = values.map(cellText).join(", ");
+  }
   return wrap;
 }
 
-async function copyToClipboard(value: unknown, btn: HTMLButtonElement): Promise<void> {
-  const text = (() => {
-    try {
-      return JSON.stringify(value, null, 2);
-    } catch {
-      return String(value);
-    }
-  })();
+function renderText(text: string): HTMLElement {
+  return el("pre", "lc-panel lc-text", text);
+}
 
-  const original = btn.textContent;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      btn.textContent = "Copied!";
-    } else {
-      btn.textContent = "Copy unsupported";
-    }
-  } catch {
-    btn.textContent = "Copy failed";
-  } finally {
-    setTimeout(() => {
-      btn.textContent = original;
-    }, 1500);
-  }
+function renderEmptyState(message: string): HTMLElement {
+  return el("div", "lc-empty", message);
+}
+
+// ---------------------------------------------------------------------------
+// JSON tree
+// ---------------------------------------------------------------------------
+
+function renderTree(value: unknown): HTMLElement {
+  return el("div", "lc-panel lc-json", buildJsonNode(value, 0));
 }
 
 function buildJsonNode(value: unknown, depth: number): HTMLElement {
-  if (Array.isArray(value)) {
-    if (value.length === 0) {
-      const span = document.createElement("span");
-      span.textContent = "[]";
-      return span;
-    }
-    const details = document.createElement("details");
+  if (typeof value === "object" && value !== null) {
+    const isArray = Array.isArray(value);
+    const entries = Object.entries(value);
+    if (entries.length === 0) return el("span", "", isArray ? "[]" : "{}");
+    const details = el(
+      "details",
+      "",
+      el("summary", "", `${isArray ? "Array" : "Object"}(${entries.length})`),
+      ...entries.map(([key, item]) =>
+        el("div", "", el("span", "lc-json-key", `${key}: `), buildJsonNode(item, depth + 1)),
+      ),
+    );
     details.open = depth < 2;
-    const summary = document.createElement("summary");
-    summary.textContent = `Array(${value.length})`;
-    details.appendChild(summary);
-    value.forEach((item, i) => {
-      const row = document.createElement("div");
-      const key = document.createElement("span");
-      key.className = "lc-json-key";
-      key.textContent = `${i}: `;
-      row.appendChild(key);
-      row.appendChild(buildJsonNode(item, depth + 1));
-      details.appendChild(row);
-    });
     return details;
   }
+  if (value === null || value === undefined) return el("span", "lc-json-null", "null");
+  if (typeof value === "string") return el("span", "lc-json-string", JSON.stringify(value));
+  return el("span", typeof value === "number" ? "lc-json-num" : "lc-json-bool", String(value));
+}
 
-  if (isPlainObject(value)) {
-    const keys = Object.keys(value);
-    if (keys.length === 0) {
-      const span = document.createElement("span");
-      span.textContent = "{}";
-      return span;
-    }
-    const details = document.createElement("details");
-    details.open = depth < 2;
-    const summary = document.createElement("summary");
-    summary.textContent = `Object(${keys.length})`;
-    details.appendChild(summary);
-    for (const key of keys) {
-      const row = document.createElement("div");
-      const keyEl = document.createElement("span");
-      keyEl.className = "lc-json-key";
-      keyEl.textContent = `${key}: `;
-      row.appendChild(keyEl);
-      row.appendChild(buildJsonNode(value[key], depth + 1));
-      details.appendChild(row);
-    }
-    return details;
+async function copyToClipboard(value: unknown, btn: HTMLButtonElement): Promise<void> {
+  const original = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(value, null, 2));
+    btn.textContent = "Copied";
+  } catch {
+    // Some hosts don't grant the frame clipboard access.
+    btn.textContent = "Copy failed";
   }
+  btn.disabled = true;
+  setTimeout(() => {
+    btn.textContent = original;
+    btn.disabled = false;
+  }, 1500);
+}
 
-  const span = document.createElement("span");
-  if (value === null || value === undefined) {
-    span.className = "lc-json-null";
-    span.textContent = "null";
-  } else if (typeof value === "string") {
-    span.className = "lc-json-string";
-    span.textContent = JSON.stringify(value);
-  } else if (typeof value === "number") {
-    span.className = "lc-json-num";
-    span.textContent = String(value);
-  } else if (typeof value === "boolean") {
-    span.className = "lc-json-bool";
-    span.textContent = String(value);
-  } else {
-    span.textContent = formatScalar(value);
-  }
-  return span;
+// ---------------------------------------------------------------------------
+// DOM helpers
+// ---------------------------------------------------------------------------
+
+/** Create an element. Strings become text nodes, so result data is never HTML. */
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = "",
+  ...children: (Node | string)[]
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children);
+  return node;
+}
+
+function button(className: string, label: string, onClick: () => void): HTMLButtonElement {
+  const btn = el("button", className, label);
+  btn.type = "button";
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+/** A readable field label that keeps the original key in its tooltip. */
+function labelled<K extends "dt" | "h2" | "span">(
+  tag: K,
+  key: string,
+  dropUnit = false,
+): HTMLElementTagNameMap[K] {
+  const node = el(tag, "", humanizeKey(key, dropUnit));
+  node.title = key;
+  return node;
 }

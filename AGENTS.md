@@ -169,7 +169,9 @@ Write tools and dry-run get neither the link
 nor StructuredContent. An optional per-command `ui:` hint block (`manifest.UI`,
 sibling of `output:` — `view`/`columns`/`primary`/`badges`/`sort`/`drilldown`) is
 DATA only (no HTML/URLs/secrets), so it stays portable; absent, the View
-auto-detects by shape. A write-confirmation View is a later PR.
+auto-detects by shape. `drilldown` is a command id in the manifest; the server
+resolves it to `{tool, arg}` (`uiHints`) and drops one the View can't call. A
+write-confirmation View is a later PR.
 
 > **The MCP wire strings are a pinned constant (`brand.FederationName`).** The
 > MCP server name, the result-View resource URI, and the StructuredContent

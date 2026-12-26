@@ -348,16 +348,16 @@
         "columns": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Column order/subset for table view."
+          "description": "Column order/subset for table view. Ignored when the result has none of them (a caller-supplied filter)."
         },
-        "primary": { "type": "string", "description": "Emphasized column." },
+        "primary": { "type": "string", "description": "Emphasized field; shown first unless columns sets the order. Default: a name-like field, when there is one." },
         "badges": {
           "type": "object",
           "additionalProperties": { "type": "string", "enum": ["bool"] },
           "description": "field -> badge style (only \"bool\" supported today)."
         },
         "sort": { "$ref": "#/definitions/uiSort" },
-        "drilldown": { "type": "string", "description": "Command id (same service) to call on row click, passed {id}." }
+        "drilldown": { "type": "string", "description": "Command id (same service) to call when a row is opened. It must be a single-request read command exposed over MCP that takes exactly one argument, which receives the row's id; anything else is ignored with a note on stderr." }
       }
     },
     "uiSort": {
