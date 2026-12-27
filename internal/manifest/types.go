@@ -296,7 +296,7 @@ type UI struct {
 
 	// view: grid, one picture per row.
 	Image     string `yaml:"image,omitempty" json:"image,omitempty"`           // field with the picture's https address (host must be in Service.ImageHosts)
-	DimUnless string `yaml:"dim_unless,omitempty" json:"dim_unless,omitempty"` // field that is false or empty on rows to set back
+	DimUnless string `yaml:"dim_unless,omitempty" json:"dim_unless,omitempty"` // field that is false, 0 or empty on rows to set back
 
 	// view: capacity, how full each row is. Free or Used, not both.
 	Total     string  `yaml:"total,omitempty" json:"total,omitempty"`

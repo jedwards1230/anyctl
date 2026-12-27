@@ -331,7 +331,7 @@ that need to know which fields to use:
 
 | Layout | Shows | Hints |
 |---|---|---|
-| `view: grid` | A picture per row, with its name | `image: <field>`, the picture's https address (required). `dim_unless: <field>` sets back and counts the rows where that field is false or empty. |
+| `view: grid` | A picture per row, with its name | `image: <field>`, the picture's https address (required). `dim_unless: <field>` sets back and counts the rows where that field is false, 0 or empty. |
 | `view: capacity` | How full each row is, problems and nearly full ones first | `total: <field>` and either `free: <field>` or `used: <field>`, numbers in the same unit. `warn_above: <percent>` (default 80). |
 | `view: presence` | Which rows are online, the ones that aren't first | `online: <field>`, true/false or a status word (required). `since: <field>`, when an offline row was last seen. |
 

@@ -401,7 +401,7 @@
         "rows": { "type": "string", "description": "Dotted path to the list inside the result (\"items\", \"data.items\") that all the other hints describe, for a command that wraps its list in an object. Without it, hints describe the top-level value only." },
         "summary": { "$ref": "#/definitions/uiSummary" },
         "image": { "type": "string", "description": "view: grid. Field with the https address of the row's picture. It is loaded only from a host listed in the service's image_hosts; otherwise a placeholder stands in." },
-        "dim_unless": { "type": "string", "description": "view: grid. Rows where this field is false or empty are set back, counted, and can be shown alone." },
+        "dim_unless": { "type": "string", "description": "view: grid. Rows where this field is false, 0 or empty are set back, counted, and can be shown alone." },
         "total": { "type": "string", "description": "view: capacity. Numeric field with a row's full size." },
         "free": { "type": "string", "description": "view: capacity. Numeric field with what is left, in the unit of total. Use this or used." },
         "used": { "type": "string", "description": "view: capacity. Numeric field with what is taken, in the unit of total. Use this or free." },
