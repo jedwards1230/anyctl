@@ -135,3 +135,22 @@ func TestScrubberOverlappingSecrets(t *testing.T) {
 		t.Errorf("placeholder rewritten: %q", got)
 	}
 }
+
+// BenchmarkScrubberLargeBody covers the worst realistic input: a large error
+// body made of the secret's own first character, and one full of matches.
+func BenchmarkScrubberLargeBody(b *testing.B) {
+	s := NewScrubber([]string{"aab1", "s3cret/value"})
+	for name, in := range map[string]string{
+		"near misses": strings.Repeat("a", 1<<20),
+		"plain text":  strings.Repeat("lorem ipsum ", 1<<20/12),
+		"all matches": strings.Repeat("aab1", 1<<18),
+	} {
+		b.Run(name, func(b *testing.B) {
+			b.SetBytes(int64(len(in)))
+			b.ReportAllocs()
+			for b.Loop() {
+				s.Scrub(in)
+			}
+		})
+	}
+}

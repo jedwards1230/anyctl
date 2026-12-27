@@ -12,7 +12,6 @@
 package agentsafety
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/jedwards1230/anyctl/internal/template"
@@ -57,36 +56,36 @@ func (s *Scrubber) Scrub(text string) string {
 	if s == nil || len(s.values) == 0 || text == "" {
 		return text
 	}
-	type span struct{ start, end int }
-	var spans []span
-	for _, v := range s.values {
-		for i := range len(text) {
-			if end := matchEscaped(text, i, v); end > 0 {
-				spans = append(spans, span{i, end})
-			}
-		}
-	}
-	if len(spans) == 0 {
-		return text
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
-
 	var b strings.Builder
-	pos, cur := 0, spans[0]
-	flush := func() {
-		b.WriteString(text[pos:cur.start])
-		b.WriteString(template.Redacted)
-		pos = cur.end
-	}
-	for _, sp := range spans[1:] {
-		if sp.start < cur.end {
-			cur.end = max(cur.end, sp.end)
+	pos := 0 // text[:pos] has been written or redacted
+	for i := range len(text) {
+		end := s.longestMatch(text, i)
+		if end < 0 {
 			continue
 		}
-		flush()
-		cur = sp
+		if i >= pos {
+			b.WriteString(text[pos:i])
+			b.WriteString(template.Redacted)
+		}
+		pos = max(pos, end)
 	}
-	flush()
+	if pos == 0 {
+		return text
+	}
 	b.WriteString(text[pos:])
 	return b.String()
+}
+
+// longestMatch returns the furthest end of any secret occurring at text[i], or
+// -1. An error body can be megabytes, so it first rules out bytes that can't
+// start an occurrence.
+func (s *Scrubber) longestMatch(text string, i int) int {
+	end := -1
+	t := text[i]
+	for _, v := range s.values {
+		if t == v[0] || t == '%' || t == '\\' || (t == '+' && v[0] == ' ') {
+			end = max(end, matchEscaped(text, i, v))
+		}
+	}
+	return end
 }

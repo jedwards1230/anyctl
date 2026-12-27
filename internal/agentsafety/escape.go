@@ -22,6 +22,14 @@ import (
 // only some characters when it prints a URL, *url.Error quotes the result, and a
 // server may echo a credential back in its own style.
 func matchEscaped(text string, start int, secret string) int {
+	// Anything but "%" and "\\" has a single reading, so walk it without tracking
+	// candidates. This keeps large bodies cheap.
+	for len(secret) > 0 && start < len(text) && text[start] != '%' && text[start] != '\\' {
+		if text[start] != secret[0] && (text[start] != '+' || secret[0] != ' ') {
+			return -1
+		}
+		start, secret = start+1, secret[1:]
+	}
 	// More than one end is possible (%2541 is both "%41" and, decoded twice,
 	// "A"), so track every candidate. In practice there is one.
 	ends := []int{start}
