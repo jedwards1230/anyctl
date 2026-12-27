@@ -96,7 +96,7 @@ func TestScrubberEncodedForms(t *testing.T) {
 // a raw value when it prints a URL (keeping "/" in a path), a server may use
 // lowercase hex, and %q or JSON escapes quotes and backslashes.
 func TestScrubberReencodedForms(t *testing.T) {
-	const secret = `a/b "c"\d+é%41`
+	const secret = `a/b "c"\d+é😀%41`
 	s := NewScrubber([]string{secret})
 	u := &url.URL{Scheme: "https", Host: "h", Path: "/t/" + secret}
 	j, _ := json.Marshal(map[string]string{"k": secret})
@@ -107,11 +107,18 @@ func TestScrubberReencodedForms(t *testing.T) {
 		"quoted":        fmt.Sprintf("Get %q: refused", "https://h/?k="+secret),
 		"json":          string(j),
 		"ascii quoted":  strconv.QuoteToASCII(secret),
+		"json in json":  strconv.Quote(string(j)),
+		"quoted thrice": strconv.Quote(strconv.Quote(strconv.QuoteToASCII(secret))),
+		"\\u in json":   strconv.Quote(`a/b \"c\"\\d+\u00e9\ud83d\ude00%41`),
 	} {
 		got := s.Scrub(in)
 		if !strings.Contains(got, "<redacted>") || strings.Contains(got, "41") {
 			t.Errorf("%s: Scrub(%q) = %q", name, in, got)
 		}
+	}
+	// A space form-encoded as "+", then encoded again inside another URL.
+	if got := NewScrubber([]string{"p q"}).Scrub("next=%3Fk%3Dp%2Bq"); got != "next=%3Fk%3D<redacted>" {
+		t.Errorf("nested form encoding: %q", got)
 	}
 	if got := s.Scrub("a/b unrelated %41"); got != "a/b unrelated %41" {
 		t.Errorf("partial match was scrubbed: %q", got)

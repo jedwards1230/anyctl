@@ -13,8 +13,9 @@ import (
 // independently of its neighbours:
 //
 //   - percent-encoded, in either hex case and nested to any depth (%2F, %252f),
-//     with a space also written as "+";
-//   - backslash-escaped, as strconv.Quote and JSON write it (\", \n, \u00e9).
+//     with a space also written as "+", or as %2B once that "+" is encoded again;
+//   - backslash-escaped, as strconv.Quote and JSON write it (\", \n, \u00e9),
+//     including a quoted string quoted again (\\\", \\n).
 //
 // Matching per character instead of comparing against a list of encoded copies
 // matters because the text's escaping is not ours to choose: net/url escapes
@@ -83,41 +84,62 @@ func appendByteEnds(dst []int, text string, p int, c byte) []int {
 			}
 		}
 	case '\\':
-		if p+1 >= len(text) {
+		run := backslashRun(text, p)
+		if c == '\\' {
+			for end := p + 2; end <= p+run; end++ {
+				dst = append(dst, end)
+			}
+		}
+		q := p + run
+		if q >= len(text) {
 			break
 		}
-		n := text[p+1]
+		n := text[q]
 		if i := strings.IndexByte("abfnrtv", n); i >= 0 && "\a\b\f\n\r\t\v"[i] == c {
-			dst = append(dst, p+2)
+			dst = append(dst, q+1)
 		}
-		if n == c && strings.IndexByte("\"'\\/", c) >= 0 {
-			dst = append(dst, p+2)
+		if n == c && strings.IndexByte("\"'/", c) >= 0 {
+			dst = append(dst, q+1)
 		}
-		if b, ok := hexValue(text, p+2, 2); ok && n == 'x' && b == uint64(c) {
-			dst = append(dst, p+4)
+		if b, ok := hexValue(text, q+1, 2); ok && n == 'x' && b == uint64(c) {
+			dst = append(dst, q+3)
 		}
 	}
 	return dst
 }
 
+// maxBackslashRun covers three levels of quoting, and bounds the work done on a
+// long run of backslashes.
+const maxBackslashRun = 8
+
+// backslashRun counts the backslashes at text[p:], up to maxBackslashRun. Quoting
+// an already quoted string doubles them, so an escape may start with several.
+func backslashRun(text string, p int) int {
+	n := 0
+	for n < maxBackslashRun && p+n < len(text) && text[p+n] == '\\' {
+		n++
+	}
+	return n
+}
+
 // matchUnicodeEscape matches r written as \uXXXX, a \uXXXX\uXXXX surrogate pair,
 // or \UXXXXXXXX at text[p], returning the end or -1.
 func matchUnicodeEscape(text string, p int, r rune) int {
-	if strings.HasPrefix(text[p:], `\U`) {
-		if v, ok := hexValue(text, p+2, 8); ok && v == uint64(r) { //nolint:gosec // G115: r is a decoded, non-negative rune
-			return p + 10
+	if q := p + backslashRun(text, p); q > p && strings.HasPrefix(text[q:], "U") {
+		if v, ok := hexValue(text, q+1, 8); ok && v == uint64(r) { //nolint:gosec // G115: r is a decoded, non-negative rune
+			return q + 9
 		}
 		return -1
 	}
-	units := utf16.AppendRune(nil, r)
-	for _, u := range units {
-		if !strings.HasPrefix(text[min(p, len(text)):], `\u`) {
+	for _, u := range utf16.AppendRune(nil, r) {
+		q := p + backslashRun(text, p)
+		if q == p || !strings.HasPrefix(text[q:], "u") {
 			return -1
 		}
-		if v, ok := hexValue(text, p+2, 4); !ok || v != uint64(u) {
+		if v, ok := hexValue(text, q+1, 4); !ok || v != uint64(u) {
 			return -1
 		}
-		p += 6
+		p = q + 5
 	}
 	return p
 }
