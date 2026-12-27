@@ -299,10 +299,10 @@ type UI struct {
 	DimUnless string `yaml:"dim_unless,omitempty" json:"dim_unless,omitempty"` // field that is false, 0 or empty on rows to set back
 
 	// view: capacity, how full each row is. Free or Used, not both.
-	Total     string  `yaml:"total,omitempty" json:"total,omitempty"`
-	Free      string  `yaml:"free,omitempty" json:"free,omitempty"`
-	Used      string  `yaml:"used,omitempty" json:"used,omitempty"`
-	WarnAbove float64 `yaml:"warn_above,omitempty" json:"warn_above,omitempty"` // percent used (default: 80)
+	Total     string   `yaml:"total,omitempty" json:"total,omitempty"`
+	Free      string   `yaml:"free,omitempty" json:"free,omitempty"`
+	Used      string   `yaml:"used,omitempty" json:"used,omitempty"`
+	WarnAbove *float64 `yaml:"warn_above,omitempty" json:"warn_above,omitempty"` // percent used (default: 80); 0 is a real value
 
 	// view: presence, which rows are online.
 	Online string `yaml:"online,omitempty" json:"online,omitempty"` // field that says a row is online
@@ -330,7 +330,7 @@ func (u UI) IsZero() bool {
 		len(u.Badges) == 0 && u.Sort == nil && u.Drilldown == "" &&
 		u.DrilldownBy == "" && u.Rows == "" && u.Summary == nil &&
 		u.Image == "" && u.DimUnless == "" &&
-		u.Total == "" && u.Free == "" && u.Used == "" && u.WarnAbove == 0 &&
+		u.Total == "" && u.Free == "" && u.Used == "" && u.WarnAbove == nil &&
 		u.Online == "" && u.Since == ""
 }
 

@@ -311,7 +311,7 @@ func validateUILayout(id string, ui UI) error {
 		{"total", "capacity", ui.Total != ""},
 		{"free", "capacity", ui.Free != ""},
 		{"used", "capacity", ui.Used != ""},
-		{"warn_above", "capacity", ui.WarnAbove != 0},
+		{"warn_above", "capacity", ui.WarnAbove != nil},
 		{"online", "presence", ui.Online != ""},
 		{"since", "presence", ui.Since != ""},
 	} {
@@ -326,8 +326,8 @@ func validateUILayout(id string, ui UI) error {
 		return fmt.Errorf("command %q: ui.view capacity needs ui.total and either ui.free or ui.used", id)
 	case ui.View == "presence" && ui.Online == "":
 		return fmt.Errorf("command %q: ui.view presence needs ui.online, the field that says a row is online", id)
-	case !(ui.WarnAbove >= 0 && ui.WarnAbove < 100): // also catches .nan
-		return fmt.Errorf("command %q: ui.warn_above must be a percentage between 0 and 100, got %v", id, ui.WarnAbove)
+	case ui.WarnAbove != nil && !(*ui.WarnAbove >= 0 && *ui.WarnAbove < 100): // also catches .nan
+		return fmt.Errorf("command %q: ui.warn_above must be a percentage between 0 and 100, got %v", id, *ui.WarnAbove)
 	}
 	return nil
 }

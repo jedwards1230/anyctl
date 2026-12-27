@@ -648,8 +648,13 @@ func TestUIHintsWireForm(t *testing.T) {
 		},
 		{
 			"capacity",
-			manifest.UI{View: "capacity", Total: "size", Free: "free", WarnAbove: 90},
+			manifest.UI{View: "capacity", Total: "size", Free: "free", WarnAbove: new(float64(90))},
 			`{"view":"capacity","total":"size","free":"free","warn_above":90}`,
+		},
+		{
+			"a threshold of 0 is not the default",
+			manifest.UI{View: "capacity", Total: "size", Free: "free", WarnAbove: new(float64(0))},
+			`{"view":"capacity","total":"size","free":"free","warn_above":0}`,
 		},
 		{"presence", manifest.UI{View: "presence", Online: "up", Since: "seen"}, `{"view":"presence","online":"up","since":"seen"}`},
 		{"summary alone counts as a hint", manifest.UI{Summary: &manifest.UISummary{}}, `{"summary":{}}`},
