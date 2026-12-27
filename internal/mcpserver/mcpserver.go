@@ -31,7 +31,7 @@ import (
 
 // resultResourceURI is the URI of the single universal result View resource,
 // registered once on the server (not per service/command) and linked from
-// every read tool's _meta.ui.resourceUri — the MCP Apps convention. A host
+// every show tool's _meta.ui.resourceUri — the MCP Apps convention. A host
 // that understands MCP Apps renders this resource and feeds it the tool's
 // CallToolResult (StructuredContent + the original input) via the ext-apps
 // bridge; a host that doesn't falls back to the tool's TextContent.
@@ -156,7 +156,7 @@ func buildSchema(c *command.Command, transport string) json.RawMessage {
 
 // registerResultResource adds the single ui://anyctl/result resource: the
 // built-in universal table/record/tree View, embedded once and served to
-// every read tool that links to it via _meta.ui.resourceUri. The HTML is read
+// every show tool, which link to it via _meta.ui.resourceUri. The HTML is read
 // once here (server-build time), per the ANYCTL_VIEWS_DIR dev-loop contract
 // (mirrors ANYCTL_CONFIG_DIR) — a server rebuilt with that env var set always
 // picks up the latest build on disk without a Go rebuild.
@@ -178,17 +178,6 @@ func registerResultResource(srv *mcp.Server) {
 			}, nil
 		},
 	)
-}
-
-// uiMeta returns the MCP Apps _meta.ui block linking a tool to the universal
-// result View, or nil for a write tool. Per the Phase 1+2 contract only READ
-// tools link to the View — the write-confirmation View is a separate later
-// PR.
-func uiMeta(write bool) mcp.Meta {
-	if write {
-		return nil
-	}
-	return mcp.Meta{"ui": map[string]any{"resourceUri": resultResourceURI}}
 }
 
 // toolName returns the MCP tool name for a tool-name prefix + command pair. The
@@ -374,6 +363,7 @@ func BuildServer(
 		// this selector mechanism existed.
 		prefix := selectorToolPrefix(selector)
 		drilldowns := make(drilldownTools)
+		shows := make(showTools)
 		writes := make(writeTools)
 		// The preview tool of this service, unless a command or an earlier tool
 		// has its name.
@@ -415,19 +405,17 @@ func BuildServer(
 				InputSchema: buildSchema(c, svc.Transport),
 				Annotations: buildAnnotations(svc.Name, id, c),
 			}
-			if m := uiMeta(c.Write); m != nil {
-				tool.Meta = m
+			handler := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return handleCall(ctx, req, capturedSvc, capturedCmd, drilldowns, cfg, tracer, stderr)
 			}
 
-			srv.AddTool(
-				tool,
-				func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-					return handleCall(ctx, req, capturedSvc, capturedCmd, drilldowns, cfg, tracer, stderr)
-				},
-			)
+			srv.AddTool(tool, handler)
 			registered[capturedName] = true
 			if previewable {
 				writes[capturedName] = writeTool{command: c, schema: tool.InputSchema}
+			}
+			if onlyReads(c) {
+				shows[capturedName] = handler
 			}
 			// A row click must never mutate, and has only one field to pass.
 			// Write is no guide for a pipeline: one without a command-level
@@ -445,6 +433,9 @@ func BuildServer(
 		// writes is empty under ReadOnly, so there is no preview tool either.
 		if previewName != "" && len(writes) > 0 {
 			registerPreviewTool(srv, svc, previewName, writes, cfg, tracer, registered)
+		}
+		if _, taken := cmds["show"]; !taken {
+			registerShowTool(srv, svc, toolName(prefix, "show"), shows, registered)
 		}
 	}
 
@@ -510,10 +501,6 @@ func registerVerbTools(
 			InputSchema: verbSchema(verb, example),
 			Annotations: buildAnnotations(svc.Name, verb, stub),
 		}
-		if m := uiMeta(write); m != nil {
-			tool.Meta = m
-		}
-
 		srv.AddTool(
 			tool,
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

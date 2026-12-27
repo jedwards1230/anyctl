@@ -290,11 +290,18 @@ command (`cursor` / `page-number` / `page-until-short`) takes `limit` (stops
 paging at N items and sends `limit=N`, like `--limit`). The generic verb tools'
 path example comes from the service's own commands.
 
-Read tools additionally link an [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
-result View — a universal HTML view a supporting host renders inline; other hosts
-fall back to the plain-text result. It needs no configuration: the result's shape
-picks the layout (fields, sections, tables, chips), and field names and values
-pick labels, units, dates and health colors. A long list of repeating rows (a log,
+Each service with a named read command also has `<svc>_show`, which opens an
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps) result View: a universal
+HTML view a supporting host renders inline. It takes the name of a read tool and its
+arguments, and returns that tool's own result, so other hosts still get the plain text.
+Only this tool opens the View. The read tools themselves don't, since a model also calls
+them for its own work. It is read-only, runs only this service's named read commands
+(not `<svc>_get`, which can read any path), and is left out when a manifest command is
+called `show`. In a gateway that allows tools by name, `<svc>_show` gives access to all
+of the service's named read commands.
+
+The View needs no configuration: the result's shape picks the layout (fields,
+sections, tables, chips), and field names and values pick labels, units, dates and health colors. A long list of repeating rows (a log,
 a usage report) opens grouped, with a total per group that opens its rows; a list of
 named things opens as a table with a filter, sorting and a column picker. Each has a
 button for the other when the rows can be grouped. Totals cover the rows in the
