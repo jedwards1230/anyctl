@@ -113,6 +113,17 @@ export function isIdLikeKey(key: string): boolean {
   return last === "id" || last === "uuid" || last === "guid";
 }
 
+/**
+ * The fields worth reading in one record: all but its ids, which only mean
+ * something to the service. A record of nothing but ids keeps them. The JSON
+ * button still shows everything.
+ */
+export function readableKeys(row: Record<string, unknown>): string[] {
+  const keys = Object.keys(row);
+  const readable = keys.filter((k) => !isIdLikeKey(k) || (typeof row[k] === "object" && row[k] !== null));
+  return readable.some((k) => !isEmpty(row[k])) ? readable : keys;
+}
+
 // ---------------------------------------------------------------------------
 // Column / field order
 // ---------------------------------------------------------------------------

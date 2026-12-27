@@ -5,10 +5,9 @@
  * one back as it was, with its scroll position and focus.
  */
 
-import { button, el } from "./dom";
+import { el } from "./dom";
 import {
   formatClock,
-  formatValue,
   guessPrimary,
   humanizeKey,
   isEmpty,
@@ -18,7 +17,6 @@ import {
 import {
   addUp,
   describeProblems,
-  describeRow,
   groupRows,
   measureLabel,
   measureText,
@@ -28,19 +26,17 @@ import {
   type Row,
   type Summary,
 } from "./summary";
-
-export interface ExplorerParts {
-  /** The same rows as a table, with `toSummary` in its toolbar. */
-  table(toSummary: HTMLElement): HTMLElement;
-  /** All fields of one row. */
-  record(row: Row): HTMLElement;
-  /** Loads more about a row from another tool, when the manifest names one. */
-  drill(row: Row): (() => Promise<HTMLElement>) | undefined;
-  ask?(text: string): Promise<boolean>;
-  /** How many rows exist, when the list holds fewer. */
-  declaredTotal?: number;
-  drillField?: string;
-}
+import {
+  cut,
+  growing,
+  line,
+  nameOf,
+  pagesIn,
+  problemText,
+  rowPage,
+  withTable,
+  type ListParts,
+} from "./pages";
 
 /** Long lists start short and grow on request. */
 const FIRST_GROUPS = 12;
@@ -48,43 +44,15 @@ const FIRST_ROWS = 6;
 const MORE_ROWS = 18;
 const DAY_MS = 86_400_000;
 
-export function renderExplorer(rows: Row[], summary: Summary, parts: ExplorerParts): HTMLElement {
+export function renderExplorer(rows: Row[], summary: Summary, parts: ListParts): HTMLElement {
   let { by, sum } = summary;
   const root = el("div", "lc-explore");
 
-  // --- Steps -------------------------------------------------------------
-
-  interface Step {
-    page: HTMLElement;
-    focus: Element | null;
-    scrolled: [Element, number][];
-  }
-  const steps: Step[] = [];
-
-  function open(page: HTMLElement): void {
-    const last = root.firstElementChild as HTMLElement;
-    steps.push({
-      page: last,
-      focus: document.activeElement,
-      scrolled: [...last.querySelectorAll(".lc-scroll")].map((n) => [n, n.scrollTop]),
-    });
-    root.replaceChildren(page);
-    page.querySelector("button")?.focus({ preventScroll: true });
-  }
-
-  function back(): void {
-    const step = steps.pop();
-    if (!step) return;
-    root.replaceChildren(step.page);
-    for (const [node, top] of step.scrolled) node.scrollTop = top;
-    if (step.focus instanceof HTMLElement) step.focus.focus({ preventScroll: true });
-  }
-
-  const backButton = (label: string): HTMLElement => button("lc-back", `‹ ${label}`, back);
+  const pages = pagesIn(root);
 
   // --- Groups ------------------------------------------------------------
 
-  function groupsPage(): HTMLElement {
+  function groupsPage(toTable: HTMLElement): HTMLElement {
     const head = el("p", "lc-head");
     head.setAttribute("aria-live", "polite");
     const list = el("div", "lc-rows lc-scroll");
@@ -119,7 +87,7 @@ export function renderExplorer(rows: Row[], summary: Summary, parts: ExplorerPar
           draw();
         },
       ),
-      button("lc-btn lc-to-table", "Table", showTable),
+      toTable,
     );
 
     draw();
@@ -141,7 +109,7 @@ export function renderExplorer(rows: Row[], summary: Summary, parts: ExplorerPar
     // Small is still visible; nothing is not.
     bar.style.width = group.total === 0 ? "0" : `max(2px, ${(Math.abs(group.total) / top) * 100}%)`;
     return line(
-      () => open(groupPage(group)),
+      () => pages.open(groupPage(group)),
       el(
         "span",
         "lc-group",
@@ -169,7 +137,7 @@ export function renderExplorer(rows: Row[], summary: Summary, parts: ExplorerPar
       const name = nameOf(row, label);
       const problem = rowProblem(row);
       return line(
-        () => open(rowPage(group, row, [when, name])),
+        () => pages.open(onePage(group, row, [when, name])),
         when !== undefined && el("span", "lc-muted lc-when", when),
         cut(name ?? "Row"),
         problem !== undefined &&
@@ -186,7 +154,7 @@ export function renderExplorer(rows: Row[], summary: Summary, parts: ExplorerPar
     return el(
       "div",
       "lc-page",
-      backButton("All rows"),
+      pages.back("All rows"),
       el("p", "lc-head", groupTitle(group)),
       el("p", "lc-muted", facts.join(", ")),
       list,
@@ -213,44 +181,9 @@ export function renderExplorer(rows: Row[], summary: Summary, parts: ExplorerPar
 
   // --- One row -----------------------------------------------------------
 
-  function rowPage(group: Group, row: Row, title: (string | undefined)[]): HTMLElement {
-    const body = el("div", "lc-row-body lc-scroll");
-    const drill = parts.drill(row);
-    if (drill) {
-      body.append(el("p", "lc-muted", "Loading…"));
-      drill().then(
-        (content) => body.replaceChildren(content),
-        (err: unknown) =>
-          // The row itself is still worth showing.
-          body.replaceChildren(
-            el("p", "lc-tone-bad", err instanceof Error ? err.message : String(err)),
-            parts.record(row),
-          ),
-      );
-    } else {
-      body.append(parts.record(row));
-    }
-
-    const page = el(
-      "div",
-      "lc-page",
-      backButton(`Back to ${groupTitle(group)}`),
-      el("p", "lc-head", title.filter((t) => t !== undefined).join(", ") || "Row"),
-      body,
-    );
-    const ask = parts.ask;
-    if (ask) {
-      const send = button("lc-ask", "Ask about this row", () => {
-        send.disabled = true;
-        const text = `Tell me more about the row where ${describeRow(rows, row, [parts.drillField])}.`;
-        void ask(text).then((sent) => {
-          send.textContent = sent ? "Sent to the chat" : "Couldn't send. Try again";
-          send.disabled = sent;
-        });
-      });
-      page.append(send);
-    }
-    return page;
+  function onePage(group: Group, row: Row, title: (string | undefined)[]): HTMLElement {
+    const text = title.filter((t) => t !== undefined).join(", ") || "Row";
+    return rowPage(rows, row, parts, pages.back(`Back to ${groupTitle(group)}`), text);
   }
 
   // --- Values ------------------------------------------------------------
@@ -264,90 +197,15 @@ export function renderExplorer(rows: Row[], summary: Summary, parts: ExplorerPar
     return ms > 0 ? formatClock(ms, withDay) : undefined;
   }
 
-  // --- Table -------------------------------------------------------------
-
-  let table: HTMLElement | undefined;
-  let groups: HTMLElement | undefined;
-
-  function showTable(): void {
-    table ??= parts.table(button("lc-btn", "Summary", showGroups));
-    swap(table, "Summary");
-  }
-
-  function showGroups(): void {
-    groups ??= groupsPage();
-    swap(groups, "Table");
-  }
-
-  /** Switch layout, keeping the keyboard on the button that switches back. */
-  function swap(page: HTMLElement, toggle: string): void {
-    const byUser = root.contains(document.activeElement);
-    root.replaceChildren(page);
-    if (!byUser) return;
-    [...page.querySelectorAll("button")]
-      .find((b) => b.textContent === toggle)
-      ?.focus({ preventScroll: true });
-  }
-
-  if (summary.open) showGroups();
-  else showTable();
+  const views = withTable(root, parts, "Summary", groupsPage);
+  if (summary.open) views.showView();
+  else views.showTable();
   return root;
 }
 
 function numberIn(row: Row, key: string): number {
   const value = row[key];
   return typeof value === "number" ? value : 0;
-}
-
-function nameOf(row: Row, key: string | undefined): string | undefined {
-  if (key === undefined || isEmpty(row[key]) || typeof row[key] === "object") return undefined;
-  return formatValue(key, row[key]).text;
-}
-
-/** "Failure" for a status, "Reachable: No" for a flag, "Error" for a sentence. */
-function problemText({ key, value }: { key: string; value: unknown }): string {
-  const text = formatValue(key, value).text;
-  if (typeof value === "boolean") return `${humanizeKey(key)}: ${text}`;
-  return text.length <= 24 ? text.charAt(0).toUpperCase() + text.slice(1) : humanizeKey(key);
-}
-
-/** One full-width button per group or row. */
-function line(onClick: () => void, ...children: (HTMLElement | false)[]): HTMLElement {
-  const btn = button("lc-line", "", onClick);
-  const chevron = el("span", "lc-muted", "›");
-  chevron.setAttribute("aria-hidden", "true");
-  btn.append(...children.filter((c) => c !== false), chevron);
-  return btn;
-}
-
-function cut(text: string): HTMLElement {
-  const span = el("span", "lc-cut", text);
-  span.title = text;
-  return span;
-}
-
-/** Fill `list` with the first items, and a button that adds more. */
-function growing<T>(
-  list: HTMLElement,
-  items: T[],
-  first: number,
-  step: number,
-  draw: (item: T) => HTMLElement,
-): void {
-  list.replaceChildren();
-  const grow = (from: number, to: number): void => {
-    const added = items.slice(from, to).map(draw);
-    list.append(...added);
-    if (items.length > to) {
-      const more = button("lc-btn lc-more", `Show ${Math.min(step, items.length - to)} more`, () => {
-        more.remove();
-        grow(to, to + step);
-      });
-      list.append(more);
-    }
-    if (from > 0) added[0]?.focus({ preventScroll: true });
-  };
-  grow(0, first);
 }
 
 function picker<T extends string | undefined>(

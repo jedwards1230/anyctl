@@ -426,6 +426,71 @@ func TestSchemaAndValidateAgree(t *testing.T) {
 			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui:\n      view: chart\n",
 			wantValid: false,
 		},
+		{
+			name:      "ui grid (both accept)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: grid, image: poster, dim_unless: has_file }\n",
+			wantValid: true,
+		},
+		{
+			name:      "ui capacity (both accept)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: capacity, total: size, used: used, warn_above: 90 }\n",
+			wantValid: true,
+		},
+		{
+			name:      "ui presence (both accept)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: presence, online: up, since: seen }\n",
+			wantValid: true,
+		},
+		{
+			name:      "ui grid without image (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: grid }\n",
+			wantValid: false,
+		},
+		{
+			name:      "ui.image without grid (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { image: poster }\n",
+			wantValid: false,
+		},
+		{
+			name:      "ui capacity with free and used (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: capacity, total: size, used: used, free: free }\n",
+			wantValid: false,
+		},
+		{
+			name:      "ui capacity without total (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: capacity, free: free }\n",
+			wantValid: false,
+		},
+		{
+			name:      "ui.warn_above out of range (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: capacity, total: size, free: free, warn_above: 100 }\n",
+			wantValid: false,
+		},
+		{
+			name:      "ui presence without online (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: presence }\n",
+			wantValid: false,
+		},
+		{
+			name:      "ui.since on a table (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui: { view: table, since: seen }\n",
+			wantValid: false,
+		},
+		{
+			name:      "image_hosts (both accept)",
+			yaml:      "name: x\nimage_hosts: [images.example.com, a-b.example.net]\n",
+			wantValid: true,
+		},
+		{
+			name:      "image_hosts wildcard (both reject)",
+			yaml:      "name: x\nimage_hosts: [\"*.example.com\"]\n",
+			wantValid: false,
+		},
+		{
+			name:      "image_hosts with a scheme (both reject)",
+			yaml:      "name: x\nimage_hosts: [\"https://images.example.com\"]\n",
+			wantValid: false,
+		},
 		// annotations: the reserved free-form escape hatch (both accept). Mixed
 		// value types (string, nested map, list) must pass since the block is
 		// additionalProperties: true, and Go's captured map field is never read.

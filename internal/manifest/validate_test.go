@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -318,6 +319,22 @@ func TestValidateUI(t *testing.T) {
 			Drilldown: "get_by_id",
 		}, false},
 		{"bad view", UI{View: "chart"}, true},
+		{"grid", UI{View: "grid", Image: "poster", DimUnless: "has_file"}, false},
+		{"grid without image", UI{View: "grid"}, true},
+		{"image without grid", UI{Image: "poster"}, true},
+		{"dim_unless on a table", UI{View: "table", DimUnless: "has_file"}, true},
+		{"capacity with free", UI{View: "capacity", Total: "size", Free: "free", WarnAbove: 90}, false},
+		{"capacity with used", UI{View: "capacity", Total: "size", Used: "used"}, false},
+		{"capacity without total", UI{View: "capacity", Free: "free"}, true},
+		{"capacity without free or used", UI{View: "capacity", Total: "size"}, true},
+		{"capacity with free and used", UI{View: "capacity", Total: "size", Free: "free", Used: "used"}, true},
+		{"warn_above 100 can never be passed", UI{View: "capacity", Total: "size", Free: "free", WarnAbove: 100}, true},
+		{"negative warn_above", UI{View: "capacity", Total: "size", Free: "free", WarnAbove: -1}, true},
+		{"warn_above that is no number", UI{View: "capacity", Total: "size", Free: "free", WarnAbove: math.NaN()}, true},
+		{"warn_above on a grid", UI{View: "grid", Image: "poster", WarnAbove: 80}, true},
+		{"presence", UI{View: "presence", Online: "up", Since: "last_seen"}, false},
+		{"presence without online", UI{View: "presence", Since: "last_seen"}, true},
+		{"online without presence", UI{Online: "up"}, true},
 		{"bad sort dir", UI{Sort: &UISort{By: "name", Dir: "sideways"}}, true},
 		{"sort with empty dir is fine (no override)", UI{Sort: &UISort{By: "name"}}, false},
 		{"drilldown naming a not-yet-declared/cross-service command is lenient", UI{Drilldown: "whatever_anything"}, false},
@@ -497,5 +514,33 @@ deny:
 	}
 	if _, err := ValidatePortableManifest(src); err != nil {
 		t.Fatalf("ValidatePortableManifest: %v", err)
+	}
+}
+
+func TestValidateImageHosts(t *testing.T) {
+	cases := map[string]bool{
+		"images.example.com":         true,
+		"cdn-1.example.com":          true,
+		"":                           false,
+		"*":                          false,
+		"*.example.com":              false,
+		"https://images.example.com": false,
+		"images.example.com/":        false,
+		"images.example.com:8443":    false,
+		"images.example.com;":        false,
+		"images.example.com x":       false,
+		"images.example.com\n":       false,
+		"Images.example.com":         false,
+		"images.example.com.":        false,
+		"-images.example.com":        false,
+		"localhost":                  false,
+		"192.0.2.7":                  false,
+		"'unsafe-eval'":              false,
+	}
+	for host, ok := range cases {
+		s := &Service{Name: "svc", ImageHosts: []string{host}, Commands: map[string]Command{"list": {Method: "GET", Path: "/list"}}}
+		if err := Validate(s); (err == nil) != ok {
+			t.Errorf("image_hosts %q: err = %v, want ok = %v", host, err, ok)
+		}
 	}
 }

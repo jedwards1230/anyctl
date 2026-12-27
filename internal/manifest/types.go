@@ -90,6 +90,11 @@ type Service struct {
 	Commands    map[string]Command  `yaml:"commands"`
 	Preview     Preview             `yaml:"preview"` // how the MCP preview tool reads the current record (http only)
 
+	// ImageHosts lists the exact https hosts the result View may load ui.image
+	// pictures from. An app frame may only reach hosts its resource declares, and
+	// a picture's address comes from the service, so nothing loads unless listed.
+	ImageHosts []string `yaml:"image_hosts"`
+
 	// Annotations is free-form consumer-defined metadata (owner, team, tags, …).
 	// It is the one reserved escape hatch against the otherwise-closed schema: a
 	// consumer can annotate a manifest without forking it or tripping
@@ -276,7 +281,7 @@ func (p Preview) Over(def Preview) Preview {
 // base_url, no secret refs), so it carries no portability concerns and stays
 // allowed in a portable manifest like every other presentation-only field.
 type UI struct {
-	View      string            `yaml:"view,omitempty" json:"view,omitempty"`           // table|record|tree (default: auto)
+	View      string            `yaml:"view,omitempty" json:"view,omitempty"`           // table|record|tree|grid|capacity|presence (default: auto)
 	Columns   []string          `yaml:"columns,omitempty" json:"columns,omitempty"`     // column order/subset for table view
 	Primary   string            `yaml:"primary,omitempty" json:"primary,omitempty"`     // emphasized field, first unless Columns is set
 	Badges    map[string]string `yaml:"badges,omitempty" json:"badges,omitempty"`       // field -> badge style ("bool" only, today)
@@ -288,6 +293,20 @@ type UI struct {
 	DrilldownBy string     `yaml:"drilldown_by,omitempty" json:"-"`
 	Rows        string     `yaml:"rows,omitempty" json:"rows,omitempty"`       // dotted path to the nested list every other hint describes
 	Summary     *UISummary `yaml:"summary,omitempty" json:"summary,omitempty"` // open the list grouped and added up
+
+	// view: grid, one picture per row.
+	Image     string `yaml:"image,omitempty" json:"image,omitempty"`           // field with the picture's https address (host must be in Service.ImageHosts)
+	DimUnless string `yaml:"dim_unless,omitempty" json:"dim_unless,omitempty"` // field that is false or empty on rows to set back
+
+	// view: capacity, how full each row is. Free or Used, not both.
+	Total     string  `yaml:"total,omitempty" json:"total,omitempty"`
+	Free      string  `yaml:"free,omitempty" json:"free,omitempty"`
+	Used      string  `yaml:"used,omitempty" json:"used,omitempty"`
+	WarnAbove float64 `yaml:"warn_above,omitempty" json:"warn_above,omitempty"` // percent used (default: 80)
+
+	// view: presence, which rows are online.
+	Online string `yaml:"online,omitempty" json:"online,omitempty"` // field that says a row is online
+	Since  string `yaml:"since,omitempty" json:"since,omitempty"`   // field that says when an offline row was last seen
 }
 
 // UISummary picks the grouping a list opens on. Either field may be empty: the
@@ -309,7 +328,10 @@ type UISort struct {
 func (u UI) IsZero() bool {
 	return u.View == "" && len(u.Columns) == 0 && u.Primary == "" &&
 		len(u.Badges) == 0 && u.Sort == nil && u.Drilldown == "" &&
-		u.DrilldownBy == "" && u.Rows == "" && u.Summary == nil
+		u.DrilldownBy == "" && u.Rows == "" && u.Summary == nil &&
+		u.Image == "" && u.DimUnless == "" &&
+		u.Total == "" && u.Free == "" && u.Used == "" && u.WarnAbove == 0 &&
+		u.Online == "" && u.Since == ""
 }
 
 // Step is one stage in a composed command (Phase 3 execution; parsed in Phase 1).

@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -160,8 +161,12 @@ func buildSchema(c *command.Command, transport string) json.RawMessage {
 // once here (server-build time), per the ANYCTL_VIEWS_DIR dev-loop contract
 // (mirrors ANYCTL_CONFIG_DIR) — a server rebuilt with that env var set always
 // picks up the latest build on disk without a Go rebuild.
-func registerResultResource(srv *mcp.Server) {
+//
+// imageHosts are the only outside addresses the View may load from. Without any
+// it declares none, and hosts block them all.
+func registerResultResource(srv *mcp.Server, imageHosts []string) {
 	html := string(views.ResultHTML())
+	meta := imageMeta(imageHosts)
 	srv.AddResource(
 		&mcp.Resource{
 			Name:        fmt.Sprintf("%s result", brand.FederationName),
@@ -169,15 +174,50 @@ func registerResultResource(srv *mcp.Server) {
 			Description: fmt.Sprintf("Universal adaptive table/record/tree View for %s read-tool results.", brand.FederationName),
 			URI:         resultResourceURI,
 			MIMEType:    views.ResultMIMEType,
+			Meta:        meta,
 		},
 		func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			return &mcp.ReadResourceResult{
 				Contents: []*mcp.ResourceContents{
-					{URI: req.Params.URI, MIMEType: views.ResultMIMEType, Text: html},
+					{URI: req.Params.URI, MIMEType: views.ResultMIMEType, Text: html, Meta: meta},
 				},
 			}, nil
 		},
 	)
+}
+
+// imageMeta is the _meta.ui.csp block that lets the View load pictures from
+// hosts, or nil when there are none.
+func imageMeta(hosts []string) mcp.Meta {
+	if len(hosts) == 0 {
+		return nil
+	}
+	origins := make([]string, len(hosts))
+	for i, host := range hosts {
+		origins[i] = "https://" + host
+	}
+	return mcp.Meta{"ui": map[string]any{"csp": map[string]any{"resourceDomains": origins}}}
+}
+
+// imageHosts collects the hosts of every registered service that shows
+// pictures. They share one View, so they share its list; each result still
+// names only its own service's hosts, and the View loads no others.
+func imageHosts(loaded *manifest.Loaded, opts Options) []string {
+	var hosts []string
+	for _, selector := range loaded.CanonicalNames() {
+		svc := loaded.Services[selector]
+		if !opts.allowed(loaded, selector, svc) {
+			continue
+		}
+		for _, c := range command.FromManifest(svc) {
+			if c.UI.Image != "" && !c.MCPIgnore && onlyReads(c) {
+				hosts = append(hosts, svc.ImageHosts...)
+				break
+			}
+		}
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
 }
 
 // toolName returns the MCP tool name for a tool-name prefix + command pair. The
@@ -340,7 +380,7 @@ func BuildServer(
 		version = "dev"
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: brand.FederationName, Version: version}, nil)
-	registerResultResource(srv)
+	registerResultResource(srv, imageHosts(loaded, opts))
 	registerConfirmResource(srv)
 
 	// registered tracks every tool name added so far, so a generic verb never
@@ -801,7 +841,7 @@ func buildStructuredContent(svc *manifest.Service, c *command.Command, body []by
 			Service: svc.Name,
 			Command: c.ID,
 			Title:   toolTitle(svc.Name, c.ID, c.Help),
-			UI:      uiHints(c.UI, drilldowns),
+			UI:      uiHints(c.UI, svc.ImageHosts, drilldowns),
 		},
 	}, nil
 }
@@ -821,10 +861,12 @@ type drilldownRef struct {
 }
 
 // wireUI is the ui: block as sent to the View: the manifest's hints with
-// drilldown resolved. The outer Drilldown shadows the embedded one in JSON.
+// drilldown resolved, and the hosts its pictures may come from. The outer
+// Drilldown shadows the embedded one in JSON.
 type wireUI struct {
 	manifest.UI
-	Drilldown *drilldownRef `json:"drilldown,omitempty"`
+	Drilldown  *drilldownRef `json:"drilldown,omitempty"`
+	ImageHosts []string      `json:"image_hosts,omitempty"`
 }
 
 // uiHints converts a manifest ui: block into the value that goes into
@@ -832,13 +874,16 @@ type wireUI struct {
 // zero value — including every generic-verb tool, which has no manifest
 // command at all), otherwise the hints. A drilldown the View could not call is
 // left out, so rows are simply not clickable.
-func uiHints(ui manifest.UI, drilldowns drilldownTools) any {
+func uiHints(ui manifest.UI, imageHosts []string, drilldowns drilldownTools) any {
 	if ui.IsZero() {
 		return nil
 	}
 	wire := wireUI{UI: ui}
 	if tool, ok := drilldowns[ui.Drilldown]; ok {
 		wire.Drilldown = &drilldownRef{Tool: tool, Arg: "arg0", Field: ui.DrilldownBy}
+	}
+	if ui.Image != "" {
+		wire.ImageHosts = imageHosts
 	}
 	return wire
 }
