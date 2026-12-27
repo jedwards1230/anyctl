@@ -165,7 +165,13 @@ func TestDenyRefusalHidesSecretEverywhere(t *testing.T) {
 			if !errors.As(err, &d) {
 				t.Fatalf("err = %v, want a deny refusal", err)
 			}
-			assertNoSecret(t, "refusal", leakSecret, err.Error())
+			// Checked by fragment: decoding the path rewrites the rest of the value.
+			if strings.Contains(err.Error(), "s3cr") || strings.Contains(err.Error(), "end ") {
+				t.Errorf("refusal leaked the secret: %v", err)
+			}
+			if !strings.Contains(err.Error(), "/admin/**") {
+				t.Errorf("refusal should name the rule: %v", err)
+			}
 		})
 	}
 }

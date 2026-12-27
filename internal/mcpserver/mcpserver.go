@@ -574,8 +574,10 @@ func limitArg(raw map[string]any) (int, error) {
 // command.Verb expects from the structured tool inputs (path/query/body or
 // method/params), synthesizes an ephemeral command, then runs the same
 // engine-execute-and-render path as handleCall. Like the CLI's execVerb, the
-// path/body/query/params are baked literally into the command, so the engine is
-// driven with Args: nil (verb commands do not use {arg.N} templating).
+// path/body/query/params are baked into the command, so the engine is driven
+// with Args: nil. Unlike the CLI, whose user owns the environment and files a
+// template or @file can reach, the caller here may be remote: the command is
+// marked Literal so its fields are sent as given.
 func handleVerb(
 	ctx context.Context,
 	req *mcp.CallToolRequest,
@@ -595,6 +597,8 @@ func handleVerb(
 		// e.g. missing path/method — surface as a tool-level error, never a panic.
 		return errorResult(err.Error()), nil
 	}
+	// Every field came from the caller, so none of it is a template or an @file.
+	c.Literal = true
 
 	return executeAndRender(ctx, svc, c, nil, commonFlags(raw), nil, cfg, tracer, stderr), nil
 }

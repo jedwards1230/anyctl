@@ -62,6 +62,28 @@ func applyRedact(f func(string) string, s string) string {
 	return f(s)
 }
 
+// redactedError is an error whose message was scrubbed. Unwrap keeps errors.Is/As
+// and exit-code classification working, so the cause still holds the original
+// message: print this error, never its cause.
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.cause }
+
+// redactError scrubs err's message, returning err itself when nothing matched.
+// Errors from net/http and the websocket dialer embed the full request URL,
+// which may carry a secret in its path or query.
+func redactError(f func(string) string, err error) error {
+	orig := err.Error()
+	if msg := applyRedact(f, orig); msg != orig {
+		return &redactedError{msg: msg, cause: err}
+	}
+	return err
+}
+
 // HTTPError is a ≥400 response; Detail is the extracted server message.
 type HTTPError struct {
 	Status int
@@ -112,7 +134,7 @@ func DoHTTPWithHeaders(r HTTPRequest) ([]byte, http.Header, error) {
 		req.Header.Set(k, v)
 	}
 	if err := r.Auth.Apply(req, r.NoAuth); err != nil {
-		return nil, nil, &AuthError{err}
+		return nil, nil, &AuthError{redactError(r.Redact, err)}
 	}
 
 	if r.Verbose != nil {
@@ -153,7 +175,7 @@ func DoHTTPWithHeaders(r HTTPRequest) ([]byte, http.Header, error) {
 		if redirectErr != nil {
 			return nil, nil, redirectErr
 		}
-		return nil, nil, &NetworkError{err}
+		return nil, nil, &NetworkError{redactError(r.Redact, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	maxBytes := r.MaxResponseBytes
@@ -164,7 +186,7 @@ func DoHTTPWithHeaders(r HTTPRequest) ([]byte, http.Header, error) {
 	// buffering it all.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, nil, &NetworkError{err}
+		return nil, nil, &NetworkError{redactError(r.Redact, err)}
 	}
 	if int64(len(body)) > maxBytes {
 		return nil, nil, &NetworkError{fmt.Errorf("response exceeded %d bytes", maxBytes)}
@@ -253,7 +275,7 @@ func writeVerboseRequest(w io.Writer, req *http.Request, body []byte, secretHead
 	_, _ = fmt.Fprintf(w, "> %s %s\n", req.Method, applyRedact(redact, req.URL.String()))
 	for k, vals := range req.Header {
 		for _, v := range vals {
-			_, _ = fmt.Fprintf(w, "> %s: %s\n", k, RedactHeader(k, v, secretHeader))
+			_, _ = fmt.Fprintf(w, "> %s: %s\n", k, applyRedact(redact, RedactHeader(k, v, secretHeader)))
 		}
 	}
 	if len(body) > 0 {

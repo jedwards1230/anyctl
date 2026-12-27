@@ -8,6 +8,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -155,39 +156,6 @@ func secretResolverDiagnostic(res *secret.Resolver) string {
 
 // executeHTTP handles the http transport path.
 func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *command.Command, ep resolvedEndpoint, tmplEnv template.Env, stderr io.Writer) (*Result, error) {
-	base, err := resolveBaseURL(ep.BaseURL, svc, tmplEnv, tmplEnv.Getenv)
-	if err != nil {
-		return nil, err
-	}
-
-	path, err := tmplEnv.Expand(cmd.Path)
-	if err != nil {
-		return nil, fmt.Errorf("expand path: %w", err)
-	}
-
-	// Apply trailing-slash rule BEFORE appending query string.
-	if svc.PathRules.TrailingSlash == "before-query" {
-		if !strings.HasSuffix(path, "/") {
-			path += "/"
-		}
-	}
-
-	// Deny rules run on the fully expanded path, before anything is sent — and
-	// before the dry-run return, so --dry-run reports the refusal too.
-	if err := checkDeny(svc, cmd.Method, path); err != nil {
-		return nil, err
-	}
-
-	url := joinURL(base, path)
-
-	query, err := buildQuery(cmd, tmplEnv, req.Flags)
-	if err != nil {
-		return nil, err
-	}
-	if query != "" {
-		url += "?" + query
-	}
-
 	authSpec := svc.Auth
 	if ep.Auth != nil {
 		authSpec = *ep.Auth
@@ -196,15 +164,49 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 	// Resolve the response codec: command-level overrides endpoint-level.
 	responseCodec := resolveResponseCodec(cmd, ep)
 
-	// Dry-run must resolve NO secrets: return before expandHeaders/resolveBody
-	// (which run template expansion over header/body values). The preview shows
-	// the pre-expansion templated header/body; auth stays redacted.
+	// Dry-run resolves no secret, so it never reaches the expansions below.
 	if req.Flags.DryRun {
-		preview := agentsafety.MergeAuthPreview(cmd.Headers, authSpec, cmd.NoAuth)
-		return &Result{DryRunMsg: agentsafety.DryRun(cmd.Method, url, preview, []byte(cmd.Body)), Output: cmd.Output, ResponseCodec: responseCodec}, nil
+		msg, err := previewHTTP(req.Flags, svc, cmd, ep, authSpec, tmplEnv)
+		if err != nil {
+			return nil, err
+		}
+		return &Result{DryRunMsg: msg, Output: cmd.Output, ResponseCodec: responseCodec}, nil
 	}
 
-	headers, err := expandHeaders(cmd.Headers, tmplEnv)
+	base, err := resolveBaseURL(ep.BaseURL, svc, tmplEnv)
+	if err != nil {
+		return nil, err
+	}
+
+	expand := fieldExpander(cmd, tmplEnv.Expand)
+	path, err := expand(cmd.Path)
+	if err != nil {
+		return nil, fmt.Errorf("expand path: %w", err)
+	}
+	shownPath, err := fieldExpander(cmd, tmplEnv.Preview)(cmd.Path)
+	if err != nil {
+		return nil, fmt.Errorf("expand path: %w", err)
+	}
+
+	// Apply trailing-slash rule BEFORE appending query string.
+	path = applyTrailingSlash(svc, path)
+
+	// Deny rules run on the final path, before anything is sent.
+	if err := checkDeny(svc, cmd.Method, path, shownPath); err != nil {
+		return nil, err
+	}
+
+	url := joinURL(base, path)
+
+	query, err := buildQuery(cmd, expand, req.Flags)
+	if err != nil {
+		return nil, err
+	}
+	if query != "" {
+		url += "?" + query
+	}
+
+	headers, err := expandHeaders(cmd.Headers, expand)
 	if err != nil {
 		return nil, err
 	}
@@ -254,12 +256,80 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 	return &Result{Body: respBody, Output: cmd.Output, ResponseCodec: responseCodec}, nil
 }
 
+// fieldExpander returns how a command's own fields are expanded: through expand
+// for a template command, verbatim for a Literal one. Every read of a command
+// field that may hold caller data goes through it (or checks Literal itself, as
+// resolveBody does), so caller input is never treated as a template.
+func fieldExpander(cmd *command.Command, expand func(string) (string, error)) func(string) (string, error) {
+	if cmd.Literal {
+		return func(s string) (string, error) { return s, nil }
+	}
+	return expand
+}
+
+// noSecrets is the resolver a dry-run uses: every secret is a placeholder.
+type noSecrets struct{}
+
+func (noSecrets) Secret(string) (string, error) { return template.Redacted, nil }
+
+// previewHTTP renders the --dry-run message for an http request without
+// resolving any secret. The URL shows args and vars expanded, {secret.X} as
+// <redacted> and {env.X} as written; headers and body show their templates.
+//
+// Deny rules still apply. They run on the real path except that a {secret.X} in
+// it is a placeholder, so a rule that depends on a secret's own value is only
+// decided when the request is made.
+func previewHTTP(flags Flags, svc *manifest.Service, cmd *command.Command, ep resolvedEndpoint, authSpec manifest.Auth, env template.Env) (string, error) {
+	show := fieldExpander(cmd, env.Preview)
+	shownPath, err := show(cmd.Path)
+	if err != nil {
+		return "", fmt.Errorf("expand path: %w", err)
+	}
+
+	denyEnv := env
+	denyEnv.Secrets = noSecrets{}
+	path, err := fieldExpander(cmd, denyEnv.Expand)(cmd.Path)
+	if err != nil {
+		return "", fmt.Errorf("expand path: %w", err)
+	}
+	if err := checkDeny(svc, cmd.Method, applyTrailingSlash(svc, path), shownPath); err != nil {
+		return "", err
+	}
+
+	base, err := env.Preview(baseURLTemplate(ep.BaseURL, svc, env.Getenv))
+	if err != nil {
+		return "", err
+	}
+	url := joinURL(base, applyTrailingSlash(svc, shownPath))
+	query, err := buildQuery(cmd, show, flags)
+	if err != nil {
+		return "", err
+	}
+	if query != "" {
+		url += "?" + query
+	}
+	headers := agentsafety.MergeAuthPreview(cmd.Headers, authSpec, cmd.NoAuth)
+	return agentsafety.DryRun(cmd.Method, url, headers, []byte(cmd.Body), cmd.Literal), nil
+}
+
+// applyTrailingSlash applies the service's path_rules.trailing_slash quirk.
+func applyTrailingSlash(svc *manifest.Service, path string) string {
+	if svc.PathRules.TrailingSlash == "before-query" && !strings.HasSuffix(path, "/") {
+		return path + "/"
+	}
+	return path
+}
+
 // checkDeny applies the service's deny: rules to one request. rawPath is the
 // request path relative to the base URL after template expansion; pathdeny
 // strips any query, decodes and normalizes it. A rule that fails to compile is
 // a config error (exit 2) — never a silent allow. A match is a
 // *pathdeny.DeniedError (exit 7).
-func checkDeny(svc *manifest.Service, method, rawPath string) error {
+//
+// shownPath is the same path expanded with template.Env.Preview. A refusal
+// reports that one, because matching decodes and cleans rawPath, after which a
+// secret in it may no longer be recognizable to the value scrubber.
+func checkDeny(svc *manifest.Service, method, rawPath, shownPath string) error {
 	if len(svc.Deny) == 0 {
 		return nil
 	}
@@ -267,7 +337,12 @@ func checkDeny(svc *manifest.Service, method, rawPath string) error {
 	if err != nil {
 		return &manifest.ConfigError{Err: &denyConfigError{fmt.Errorf("service %q: %w", svc.Name, err)}}
 	}
-	return pathdeny.Check(rules, method, rawPath)
+	err = pathdeny.Check(rules, method, rawPath)
+	var d *pathdeny.DeniedError
+	if errors.As(err, &d) {
+		d.Path = pathdeny.Normalize(shownPath)
+	}
+	return err
 }
 
 // denyConfigError marks a malformed deny: block found at execute time, so a
@@ -284,28 +359,33 @@ func executeJSONRPCWS(ctx context.Context, req Request, svc *manifest.Service, c
 		authSpec = *ep.Auth
 	}
 
-	// Resolve the base URL (secret-free) so dry-run can preview the target
-	// without resolving any auth/command params.
-	wsURL, err := resolveBaseURL(ep.BaseURL, svc, tmplEnv, tmplEnv.Getenv)
-	if err != nil {
-		return nil, err
-	}
-
-	// Dry-run must resolve NO secrets: return before expanding the auth params
-	// (which carry {secret.X}) and the command params. The preview shows the raw
-	// templated command params; auth stays redacted.
+	// Dry-run must resolve NO secrets: return before expanding the base URL, the
+	// auth params (which carry {secret.X}) and the command params. The preview
+	// shows the raw templated command params; auth stays redacted.
 	if req.Flags.DryRun {
+		wsURL, err := tmplEnv.Preview(baseURLTemplate(ep.BaseURL, svc, tmplEnv.Getenv))
+		if err != nil {
+			return nil, err
+		}
 		params := cmd.Params
 		if params == "" {
 			params = "[]"
+		}
+		if !cmd.Literal {
+			params = agentsafety.RedactSecretTokens(params)
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "WS %s\n", wsURL)
 		if !cmd.NoAuth {
 			fmt.Fprintf(&b, "auth: %s [\"<redacted>\"]\n", authSpec.Method)
 		}
-		fmt.Fprintf(&b, "call: %s %s\n", cmd.Method, agentsafety.RedactSecretTokens(params))
+		fmt.Fprintf(&b, "call: %s %s\n", cmd.Method, params)
 		return &Result{DryRunMsg: b.String(), Output: cmd.Output}, nil
+	}
+
+	wsURL, err := resolveBaseURL(ep.BaseURL, svc, tmplEnv)
+	if err != nil {
+		return nil, err
 	}
 
 	// Resolve auth params by expanding each template in the auth spec.
@@ -323,7 +403,7 @@ func executeJSONRPCWS(ctx context.Context, req Request, svc *manifest.Service, c
 	// Resolve command params (must be a valid JSON array or empty → default []).
 	var resolvedParams []byte
 	if cmd.Params != "" {
-		expanded, err := tmplEnv.Expand(cmd.Params)
+		expanded, err := fieldExpander(cmd, tmplEnv.Expand)(cmd.Params)
 		if err != nil {
 			return nil, fmt.Errorf("expand params: %w", err)
 		}
@@ -732,23 +812,28 @@ func envOverrideVars(svc *manifest.Service, getenv func(string) string) map[stri
 	return vars
 }
 
-// resolveBaseURL honors a <PREFIX>_URL whole-base override, else expands the
+// resolveBaseURL expands the endpoint's base URL template.
+func resolveBaseURL(epBase string, svc *manifest.Service, env template.Env) (string, error) {
+	return env.Expand(baseURLTemplate(epBase, svc, env.Getenv))
+}
+
+// baseURLTemplate honors a <PREFIX>_URL whole-base override, else returns the
 // templated base_url.
-func resolveBaseURL(epBase string, svc *manifest.Service, env template.Env, getenv func(string) string) (string, error) {
+func baseURLTemplate(epBase string, svc *manifest.Service, getenv func(string) string) string {
 	// A named endpoint's base_url is not overridden by <PREFIX>_URL (that targets
 	// the default base).
 	if epBase == svc.BaseURL && svc.EnvPrefix != "" {
 		if ov := getenv(strings.ToUpper(svc.EnvPrefix) + "_URL"); ov != "" {
-			return env.Expand(ov)
+			return ov
 		}
 	}
-	return env.Expand(epBase)
+	return epBase
 }
 
-func buildQuery(cmd *command.Command, env template.Env, flags Flags) (string, error) {
+func buildQuery(cmd *command.Command, expand func(string) (string, error), flags Flags) (string, error) {
 	var parts []string
 	if cmd.Query != "" {
-		q, err := env.Expand(cmd.Query)
+		q, err := expand(cmd.Query)
 		if err != nil {
 			return "", fmt.Errorf("expand query: %w", err)
 		}
@@ -768,13 +853,13 @@ func buildQuery(cmd *command.Command, env template.Env, flags Flags) (string, er
 	return strings.Join(filterEmpty(parts), "&"), nil
 }
 
-func expandHeaders(in map[string]string, env template.Env) (map[string]string, error) {
+func expandHeaders(in map[string]string, expand func(string) (string, error)) (map[string]string, error) {
 	if len(in) == 0 {
 		return nil, nil
 	}
 	out := make(map[string]string, len(in))
 	for k, v := range in {
-		ev, err := env.Expand(v)
+		ev, err := expand(v)
 		if err != nil {
 			return nil, fmt.Errorf("expand header %q: %w", k, err)
 		}
@@ -786,6 +871,9 @@ func expandHeaders(in map[string]string, env template.Env) (map[string]string, e
 func resolveBody(cmd *command.Command, env template.Env) ([]byte, string, error) {
 	if cmd.Body == "" {
 		return nil, "", nil
+	}
+	if cmd.Literal {
+		return []byte(cmd.Body), contentTypeFor(cmd.Codec), nil
 	}
 	if strings.HasPrefix(cmd.Body, "@") {
 		path := cmd.Body[1:]

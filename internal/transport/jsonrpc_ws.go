@@ -98,7 +98,7 @@ func DoJSONRPCWS(r JSONRPCWSRequest) ([]byte, error) {
 
 	conn, _, err := websocket.Dial(ctx, r.URL, dialOpts)
 	if err != nil {
-		return nil, &NetworkError{fmt.Errorf("websocket dial %s: %w", applyRedact(r.Redact, r.URL), err)}
+		return nil, &NetworkError{redactError(r.Redact, fmt.Errorf("websocket dial %s: %w", r.URL, err))}
 	}
 	conn.SetReadLimit(16 << 20) // allow up to 16 MiB per frame (TrueNAS dataset responses can be large)
 	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
@@ -138,7 +138,7 @@ func DoJSONRPCWS(r JSONRPCWSRequest) ([]byte, error) {
 		// result must be true (bool).
 		var ok bool
 		if err := json.Unmarshal(resp.Result, &ok); err != nil || !ok {
-			return nil, &AuthError{fmt.Errorf("ws-login failed: server returned result=%s", string(resp.Result))}
+			return nil, &AuthError{fmt.Errorf("ws-login failed: server returned result=%s", applyRedact(r.Redact, string(resp.Result)))}
 		}
 	}
 
@@ -177,7 +177,7 @@ func DoJSONRPCWS(r JSONRPCWSRequest) ([]byte, error) {
 				msg = d.Reason
 			}
 		}
-		return nil, &RPCError{Code: resp.Error.Code, Message: msg, Method: r.Method}
+		return nil, &RPCError{Code: resp.Error.Code, Message: applyRedact(r.Redact, msg), Method: r.Method}
 	}
 
 	if r.Verbose != nil {

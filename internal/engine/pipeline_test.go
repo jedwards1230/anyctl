@@ -792,12 +792,12 @@ func TestPipelineDenyBypassesOnError(t *testing.T) {
 // lint fails closed at execute time as a *manifest.ConfigError (exit 2).
 func TestCheckDenyMalformedIsConfigError(t *testing.T) {
 	svc := &manifest.Service{Name: "x", Deny: []manifest.DenyRule{{Paths: []string{"no-slash"}}}}
-	err := checkDeny(svc, "GET", "/anything")
+	err := checkDeny(svc, "GET", "/anything", "/anything")
 	var cfg *manifest.ConfigError
 	if !errors.As(err, &cfg) || !isDenyRefusal(err) {
 		t.Fatalf("checkDeny err = %v (%T), want a deny *manifest.ConfigError", err, err)
 	}
-	if checkDeny(&manifest.Service{Name: "x"}, "GET", "/a") != nil {
+	if checkDeny(&manifest.Service{Name: "x"}, "GET", "/a", "/a") != nil {
 		t.Fatal("no deny rules must allow")
 	}
 }

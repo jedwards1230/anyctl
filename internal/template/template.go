@@ -77,6 +77,51 @@ func (e Env) Expand(s string) (string, error) {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
+	return replaceTokens(s, func(token string) (string, error) {
+		name, chain, _ := strings.Cut(token, "|")
+		val, err := e.resolveToken(name, getenv)
+		if err != nil {
+			return "", err
+		}
+		return filterToken(token, chain, val)
+	})
+}
+
+// Redacted stands in for a secret value in previews and diagnostics.
+const Redacted = "<redacted>"
+
+// Preview expands s for display, resolving no credential: {arg.N} and {var}
+// expand as in Expand, {secret.X} becomes Redacted without consulting the
+// resolver, and {env.X} stays as written, since an env var may hold a credential
+// and nothing marks which ones do.
+func (e Env) Preview(s string) (string, error) {
+	return replaceTokens(s, func(token string) (string, error) {
+		name, chain, _ := strings.Cut(token, "|")
+		shown := ""
+		switch {
+		case strings.HasPrefix(name, "secret."):
+			shown = Redacted
+		case strings.HasPrefix(name, "env."):
+			shown = "{" + token + "}"
+		default:
+			val, err := e.resolveToken(name, nil)
+			if err != nil {
+				return "", err
+			}
+			return filterToken(token, chain, val)
+		}
+		// Shown unfiltered, but a bad filter still errors as it would for real.
+		if _, err := filterToken(token, chain, ""); err != nil {
+			return "", err
+		}
+		return shown, nil
+	})
+}
+
+// replaceTokens rewrites every well-formed {token} in s with resolve(token) and
+// copies everything else through. It makes one pass: a replacement value is
+// never scanned for tokens itself.
+func replaceTokens(s string, resolve func(token string) (string, error)) (string, error) {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -99,20 +144,26 @@ func (e Env) Expand(s string) (string, error) {
 			i++
 			continue
 		}
-		name, chain, _ := strings.Cut(token, "|")
-		val, err := e.resolveToken(name, getenv)
+		val, err := resolve(token)
 		if err != nil {
 			return "", err
-		}
-		if chain != "" {
-			if val, err = applyFilters(val, strings.Split(chain, "|")); err != nil {
-				return "", fmt.Errorf("template token {%s}: %w", token, err)
-			}
 		}
 		b.WriteString(val)
 		i += j + 1
 	}
 	return b.String(), nil
+}
+
+// filterToken applies a token's "|"-separated filter chain ("" = none) to val.
+func filterToken(token, chain, val string) (string, error) {
+	if chain == "" {
+		return val, nil
+	}
+	val, err := applyFilters(val, strings.Split(chain, "|"))
+	if err != nil {
+		return "", fmt.Errorf("template token {%s}: %w", token, err)
+	}
+	return val, nil
 }
 
 // applyFilters runs val through each named filter, left to right.
