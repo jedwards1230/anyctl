@@ -95,10 +95,15 @@ jobs:
     runs-on: ubuntu-latest
     # go install of an as-yet-unreleased PR commit: fetch straight from the git
     # remote (the module proxy may not have it) and skip the checksum DB (no
-    # entry exists for an untagged commit).
+    # entry exists for an untagged commit). Go runs several shallow fetches in a
+    # row, and git's background maintenance after one can rewrite the shallow file
+    # under the next ("shallow file has changed since we read it"), so it is off.
     env:
       GOPROXY: direct
       GOSUMDB: "off"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: maintenance.auto
+      GIT_CONFIG_VALUE_0: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
