@@ -89,7 +89,7 @@ func readCurrent(ctx context.Context, req engine.Request, p *engine.Preview) cur
 	}
 	s := compare(p.Method, now, body, p.Body, hint.Unwrap)
 	if s.Known && strings.Contains(p.URL, "?") {
-		s.Note = "The current values were read without the query string of the request."
+		s.Note = "The current values were read without the query string of the request. If the query picks the record, they may be from another one."
 	}
 	return s
 }

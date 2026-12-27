@@ -214,6 +214,10 @@ func TestPreviewNeverSendsTheWrite(t *testing.T) {
 		if res.IsError {
 			t.Errorf("%s: %s", c.tool, w.Error)
 		}
+		// The read drops the query, so what it found may not be what is written.
+		if asked := strings.Contains(w.Preview.Request.URL, "?"); asked != strings.Contains(w.Preview.Current.Note, "without the query") {
+			t.Errorf("%s: note = %q for %s", c.tool, w.Preview.Current.Note, w.Preview.Request.URL)
+		}
 	}
 	got := api.requests()
 	if len(got) != 5 {
