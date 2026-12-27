@@ -210,6 +210,15 @@ func selectorToolPrefix(selector string) string {
 	return strings.ReplaceAll(selector, ":", "-")
 }
 
+// previewHint points from a write tool to the preview of its service, so the
+// model finds it. Kept short: it is on every write tool.
+func previewHint(previewTool string) string {
+	if previewTool == "" {
+		return ""
+	}
+	return " To let the user check it first: " + previewTool + "."
+}
+
 // toolDesc builds the tool description, appending [WRITE] when the command
 // mutates state.
 func toolDesc(c *command.Command) string {
@@ -366,6 +375,12 @@ func BuildServer(
 		prefix := selectorToolPrefix(selector)
 		drilldowns := make(drilldownTools)
 		writes := make(writeTools)
+		// The preview tool of this service, unless a command or an earlier tool
+		// has its name.
+		previewName := toolName(prefix, "preview")
+		if _, taken := cmds["preview"]; taken || registered[previewName] {
+			previewName = ""
+		}
 
 		for _, id := range command.SortedIDs(cmds) {
 			c := cmds[id]
@@ -389,9 +404,14 @@ func BuildServer(
 			capturedSvc := svc
 			capturedCmd := c
 
+			previewable := c.Write && len(c.Steps) == 0
+			desc := toolDesc(c)
+			if previewable {
+				desc += previewHint(previewName)
+			}
 			tool := &mcp.Tool{
 				Name:        capturedName,
-				Description: toolDesc(c),
+				Description: desc,
 				InputSchema: buildSchema(c, svc.Transport),
 				Annotations: buildAnnotations(svc.Name, id, c),
 			}
@@ -406,7 +426,7 @@ func BuildServer(
 				},
 			)
 			registered[capturedName] = true
-			if c.Write && len(c.Steps) == 0 {
+			if previewable {
 				writes[capturedName] = writeTool{command: c, schema: tool.InputSchema}
 			}
 			// A row click must never mutate, and has only one field to pass.
@@ -420,11 +440,11 @@ func BuildServer(
 
 		// Generic verbs: expose anyctl's write capability (and the jsonrpc
 		// `call`) as per-service MCP tools, mirroring the CLI's verb dispatch.
-		registerVerbTools(srv, svc, prefix, cmds, opts, cfg, tracer, stderr, registered, writes)
+		registerVerbTools(srv, svc, prefix, cmds, opts, cfg, tracer, stderr, registered, writes, previewName)
 
 		// writes is empty under ReadOnly, so there is no preview tool either.
-		if _, taken := cmds["preview"]; !taken && len(writes) > 0 {
-			registerPreviewTool(srv, svc, toolName(prefix, "preview"), writes, cfg, tracer, registered)
+		if previewName != "" && len(writes) > 0 {
+			registerPreviewTool(srv, svc, previewName, writes, cfg, tracer, registered)
 		}
 	}
 
@@ -458,6 +478,7 @@ func registerVerbTools(
 	stderr io.Writer,
 	registered map[string]bool,
 	writes writeTools,
+	previewName string,
 ) {
 	example := verbExample(svc.Transport, cmds)
 	add := func(verb, method string, write bool) {
@@ -479,9 +500,13 @@ func registerVerbTools(
 
 		capturedSvc := svc
 		capturedVerb := verb
+		desc := verbDesc(svc.Name, verb, example)
+		if write {
+			desc += previewHint(previewName)
+		}
 		tool := &mcp.Tool{
 			Name:        name,
-			Description: verbDesc(svc.Name, verb, example),
+			Description: desc,
 			InputSchema: verbSchema(verb, example),
 			Annotations: buildAnnotations(svc.Name, verb, stub),
 		}

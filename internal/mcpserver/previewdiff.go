@@ -29,8 +29,10 @@ const (
 // that matter for the write are returned, not the whole record.
 type currentState struct {
 	Known bool `json:"known"`
-	// Reason says why the current value isn't known.
+	// Reason says why the current value isn't known, for the person. The text
+	// result adds detail, the technical cause.
 	Reason string `json:"reason,omitempty"`
+	detail string
 	// Missing is set when the service says there is nothing at that path.
 	Missing bool `json:"missing,omitempty"`
 	// Label is the record's name, when it has a field that looks like one.
@@ -42,8 +44,9 @@ type currentState struct {
 	Fields    []fieldValue  `json:"fields,omitempty"`    // DELETE: what is there now
 	More      int           `json:"more,omitempty"`      // entries dropped from the lists above
 
-	// Note qualifies the comparison.
-	Note string `json:"note,omitempty"`
+	// Note qualifies the comparison. The text result has noteDetail instead.
+	Note       string `json:"note,omitempty"`
+	noteDetail string
 
 	// Version changes when any current value above does.
 	Version string `json:"version,omitempty"`
@@ -61,8 +64,15 @@ type fieldValue struct {
 	Value any    `json:"value"`
 }
 
-func unknown(format string, args ...any) currentState {
-	return currentState{Reason: fmt.Sprintf(format, args...)}
+// Reasons a person reads: plain words, no methods, paths or status codes.
+const (
+	reasonNothingBefore = "There is no earlier value to compare with."
+	reasonUnreadable    = "What is there now couldn't be read."
+	reasonNotComparable = "This can't be compared with what is there now."
+)
+
+func unknown(reason, detail string, args ...any) currentState {
+	return currentState{Reason: reason, detail: fmt.Sprintf(detail, args...)}
 }
 
 // readCurrent reads the record a write would change, if its path can be read
@@ -70,13 +80,13 @@ func unknown(format string, args ...any) currentState {
 func readCurrent(ctx context.Context, req engine.Request, p *engine.Preview) currentState {
 	hint := req.Command.Preview
 	if p.JSONRPC {
-		return unknown("This is a method call, so there is no record to read back.")
+		return unknown(reasonNothingBefore, "This is a method call, so there is no record to read back.")
 	}
 	switch readable := p.Method == http.MethodPut || p.Method == http.MethodPatch || p.Method == http.MethodDelete; {
 	case hint.ReadBack != nil && !*hint.ReadBack:
-		return unknown("Reading this address back is turned off for this service.")
+		return unknown("The current value can't be shown for this.", "Reading it back is turned off in the manifest.")
 	case hint.ReadBack == nil && !readable:
-		return unknown("A %s has no earlier value to compare with.", p.Method)
+		return unknown(reasonNothingBefore, "A %s isn't read back.", p.Method)
 	}
 
 	body, err := engine.ReadCurrent(ctx, req)
@@ -85,11 +95,12 @@ func readCurrent(ctx context.Context, req engine.Request, p *engine.Preview) cur
 	}
 	now, err := decodeJSON(body)
 	if err != nil {
-		return unknown("The answer from this address isn't JSON.")
+		return unknown(reasonUnreadable, "The answer from this path isn't JSON.")
 	}
 	s := compare(p.Method, now, body, p.Body, hint.Unwrap)
 	if s.Known && strings.Contains(p.URL, "?") {
-		s.Note = "The current values were read without the query string of the request. If the query picks the record, they may be from another one."
+		s.Note = "The current values may belong to another record. Check the exact request before you send it."
+		s.noteDetail = "The current values were read without the query string of the request. If the query picks the record, they may be from another one."
 	}
 	return s
 }
@@ -99,17 +110,17 @@ func unreadable(err error) currentState {
 	var denied *pathdeny.DeniedError
 	switch {
 	case errors.As(err, &denied):
-		return unknown("A deny rule blocks reading this address.")
+		return unknown("Reading what is there now isn't allowed.", "A deny rule blocks reading this path.")
 	case errors.As(err, &httpErr) && (httpErr.Status == http.StatusNotFound || httpErr.Status == http.StatusGone):
-		s := unknown("There is nothing at this address now (HTTP %d).", httpErr.Status)
+		s := unknown("There is nothing there now.", "HTTP %d.", httpErr.Status)
 		s.Missing = true
 		return s
 	case errors.As(err, &httpErr):
-		return unknown("This address can't be read back (HTTP %d).", httpErr.Status)
+		return unknown(reasonUnreadable, "HTTP %d.", httpErr.Status)
 	case agentsafety.Classify(err) == agentsafety.ExitAuth:
-		return unknown("The credentials for reading it back couldn't be resolved.")
+		return unknown(reasonUnreadable, "The credentials couldn't be resolved.")
 	default:
-		return unknown("Reading it back failed, so the service may not be reachable.")
+		return unknown(reasonUnreadable, "The service may not be reachable.")
 	}
 }
 
@@ -128,16 +139,16 @@ func compare(method string, now any, nowBody []byte, sent, unwrap string) curren
 	if unwrap != "" {
 		inner, ok := lookup(now, unwrap)
 		if !ok {
-			return unknown("The answer has no %q in it, so the record wasn't found.", unwrap)
+			return unknown(reasonUnreadable, "The answer has no %q in it, so the record wasn't found.", unwrap)
 		}
 		now = inner
 	}
 	if list, ok := now.([]any); ok {
-		return unknown("This address is a list of %d, not one record.", len(list))
+		return unknown(fmt.Sprintf("This is a list of %d, not one record.", len(list)), "")
 	}
 	record, ok := now.(map[string]any)
 	if !ok {
-		return unknown("The answer from this address isn't a record.")
+		return unknown(reasonNotComparable, "The answer from this path isn't a record.")
 	}
 	s := currentState{Known: true, Label: recordLabel(record)}
 	version := sha256.New()
@@ -162,14 +173,14 @@ func compare(method string, now any, nowBody []byte, sent, unwrap string) curren
 
 	want, err := decodeJSON([]byte(sent))
 	if err != nil {
-		return unknown("The request body isn't JSON, so it can't be compared.")
+		return unknown(reasonNotComparable, "The request body isn't JSON.")
 	}
 	if inner, ok := lookup(want, unwrap); ok && unwrap != "" {
 		want = inner
 	}
 	fields, ok := want.(map[string]any)
 	if !ok {
-		return unknown("The request body isn't a record, so it can't be compared.")
+		return unknown(reasonNotComparable, "The request body isn't a record.")
 	}
 	shared := 0
 	for k := range fields {
@@ -178,7 +189,7 @@ func compare(method string, now any, nowBody []byte, sent, unwrap string) curren
 		}
 	}
 	if len(fields) > 0 && shared == 0 {
-		return unknown("What is at this address has none of the fields in the request.")
+		return unknown(reasonNotComparable, "What is at this path has none of the fields in the request.")
 	}
 
 	var walk func(prefix string, now, want map[string]any)
@@ -348,15 +359,11 @@ func sameValue(a, b any) bool {
 }
 
 // recordLabel finds the record's name, so the View can say what would change.
+// An id is no name: the View says which kind of record it is instead.
 func recordLabel(record map[string]any) string {
-	for _, k := range []string{"name", "title", "label", "display_name", "displayName", "hostname", "slug", "id"} {
-		switch v := record[k].(type) {
-		case string:
-			if strings.TrimSpace(v) != "" {
-				return cutText(v, 80)
-			}
-		case json.Number:
-			return "record " + v.String()
+	for _, k := range []string{"name", "title", "label", "display_name", "displayName", "hostname", "slug"} {
+		if v, ok := record[k].(string); ok && strings.TrimSpace(v) != "" {
+			return cutText(v, 80)
 		}
 	}
 	return ""
@@ -440,7 +447,7 @@ func cutText(s string, limit int) string {
 
 func (s currentState) text() string {
 	if !s.Known {
-		return "Current value not known. " + s.Reason + "\n"
+		return strings.TrimSpace("Current value not known. "+s.Reason+" "+s.detail) + "\n"
 	}
 	var b strings.Builder
 	if s.Label != "" {
@@ -467,8 +474,8 @@ func (s currentState) text() string {
 	if s.More > 0 {
 		fmt.Fprintf(&b, "  and %d more\n", s.More)
 	}
-	if s.Note != "" {
-		b.WriteString(s.Note + "\n")
+	if s.noteDetail != "" {
+		b.WriteString(s.noteDetail + "\n")
 	}
 	if len(s.LeftOut) > 0 {
 		fmt.Fprintf(&b, "Warning: the request leaves out %s. A PUT usually replaces the whole record, so they may be cleared.\n", strings.Join(s.LeftOut, ", "))

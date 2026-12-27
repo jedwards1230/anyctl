@@ -5,7 +5,7 @@ import type { CallToolResult } from "@modelcontextprotocol/client";
 import { mountConfirm, type ConfirmHost } from "./confirm";
 import { el } from "./dom";
 import { applyHostContext, extractTextBlock } from "./host";
-import { outcomeOf, readPreview, type Outcome, type WritePreview } from "./preview";
+import { capital, outcomeOf, readPreview, type Outcome, type WritePreview } from "./preview";
 import "./style.css";
 
 const rootElement = document.getElementById("root");
@@ -58,9 +58,9 @@ function makeHost(): ConfirmHost {
   };
 }
 
-function fail(title: string, text: string): void {
+function fail(title: string, text = ""): void {
   if (mounted) return;
-  const page = el("div", "lc-page lc-confirm", el("p", "lc-head", title), el("p", "lc-muted", text));
+  const page = el("div", "lc-page lc-confirm", el("p", "lc-head", title), ...(text ? [el("p", "lc-muted", text)] : []));
   page.setAttribute("role", "status");
   root.replaceChildren(page);
 }
@@ -68,14 +68,13 @@ function fail(title: string, text: string): void {
 function handleResult(result: CallToolResult): void {
   // A repeated result must not put a Send button back after a send.
   if (mounted) return;
-  const text = extractTextBlock(result);
   if (result.isError) {
-    fail("There is nothing to send", text ?? "The preview failed.");
+    fail("There is nothing to send", "The preview didn't work. Ask in the chat what went wrong.");
     return;
   }
   const preview = readPreview(result.structuredContent);
   if (!preview) {
-    fail("This preview can't be shown", text ?? "The answer has no preview in it. Nothing was sent.");
+    fail("This preview can't be shown", "Ask in the chat to try it again.");
     return;
   }
   const meta = (result.structuredContent as { anyctl?: { service?: unknown; title?: unknown } }).anyctl;
@@ -83,8 +82,9 @@ function handleResult(result: CallToolResult): void {
   mounted = true;
   // "Store: start a restock job" says what a named command is for; a generic
   // verb's title only repeats its name.
-  const purpose = typeof meta?.title === "string" && meta.title.includes(": ") ? meta.title : undefined;
-  mountConfirm(root, preview, service.charAt(0).toUpperCase() + service.slice(1), makeHost(), purpose);
+  const title = typeof meta?.title === "string" ? meta.title : "";
+  const purpose = title.includes(": ") ? title.slice(title.indexOf(": ") + 2) : undefined;
+  mountConfirm(root, preview, { service: capital(service), purpose }, makeHost());
 }
 
 app.ontoolresult = (result) => {
@@ -92,10 +92,11 @@ app.ontoolresult = (result) => {
     handleResult(result);
   } catch (err) {
     mounted = false;
-    fail("This preview can't be shown", err instanceof Error ? err.message : String(err));
+    console.error("anyctl confirm: the preview can't be drawn", err);
+    fail("This preview can't be shown", "Ask in the chat to try it again.");
   }
 };
-app.ontoolcancelled = () => fail("The preview was cancelled", "Nothing was sent.");
+app.ontoolcancelled = () => fail("This was stopped before it finished.");
 app.onerror = (err) => console.error("anyctl confirm: MCP Apps error", err);
 app.onhostcontextchanged = applyHostContext;
 app.onteardown = async () => ({});
@@ -107,5 +108,6 @@ app
     if (ctx) applyHostContext(ctx);
   })
   .catch((err: unknown) => {
-    fail("This view couldn't connect to the app", err instanceof Error ? err.message : String(err));
+    console.error("anyctl confirm: no connection to the host", err);
+    fail("This view couldn't connect to the chat", "Close it and open it again.");
   });

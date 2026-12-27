@@ -133,7 +133,9 @@ type writePreview struct {
 	CreatedAt   time.Time      `json:"created_at"`
 	Request     previewRequest `json:"request"`
 	Current     currentState   `json:"current"`
-	Warnings    []string       `json:"warnings,omitempty"`
+	Warnings    []string       `json:"warnings,omitempty"` // for the person
+
+	textWarnings []string // the same, with the technical cause
 }
 
 type previewRequest struct {
@@ -200,12 +202,13 @@ func previewWrite(ctx context.Context, req *mcp.CallToolRequest, svc *manifest.S
 	}
 	for i, a := range ereq.Args {
 		if a == "" {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("arg%d is empty, so its place in the request is blank.", i))
+			out.warn("Part of the address is empty, so this may reach something else than you expect.",
+				fmt.Sprintf("arg%d is empty, so its place in the request is blank.", i))
 		}
 	}
 	if !p.JSONRPC && ereq.Command.Codec.Request != "form" && p.Body != "" &&
 		!strings.Contains(p.Body, "<redacted>") && !strings.Contains(p.Body, "{env.") && !json.Valid([]byte(p.Body)) {
-		out.Warnings = append(out.Warnings, "The request body isn't valid JSON.")
+		out.warn("What this sends isn't well formed, so it may be refused.", "The request body isn't valid JSON.")
 	}
 
 	result := textResult(out.text())
@@ -276,6 +279,11 @@ func checkArguments(tool string, schema any, args map[string]any) error {
 	return nil
 }
 
+func (p *writePreview) warn(plain, technical string) {
+	p.Warnings = append(p.Warnings, plain)
+	p.textWarnings = append(p.textWarnings, technical)
+}
+
 // text is the preview for a host without the View, and for the model.
 func (p writePreview) text() string {
 	var b strings.Builder
@@ -302,7 +310,7 @@ func (p writePreview) text() string {
 	}
 	b.WriteString("\n")
 	b.WriteString(p.Current.text())
-	for _, w := range p.Warnings {
+	for _, w := range p.textWarnings {
 		fmt.Fprintf(&b, "Warning: %s\n", w)
 	}
 	return b.String()

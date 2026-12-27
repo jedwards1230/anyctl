@@ -166,6 +166,14 @@ func TestPreviewToolRegistration(t *testing.T) {
 	if ui, _ := p.Meta["ui"].(map[string]any); ui["resourceUri"] != "ui://anyctl/confirm" {
 		t.Errorf("meta = %v, want the confirm View", p.Meta)
 	}
+	// Each previewable write says where its preview is, and nothing else does.
+	for name, tool := range tools {
+		_, verb, _ := strings.Cut(name, "_")
+		want := strings.HasPrefix(name, "store_") && !slices.Contains([]string{"preview", "list", "get", "steps"}, verb)
+		if got := strings.Contains(tool.Description, "store_preview"); got != want {
+			t.Errorf("%s: description %q mentions the preview: %v, want %v", name, tool.Description, got, want)
+		}
+	}
 	schema, _ := json.Marshal(p.InputSchema)
 	for _, want := range []string{"store_rename", "store_put", "store_delete"} {
 		if !strings.Contains(string(schema), `"`+want+`"`) {
@@ -215,7 +223,7 @@ func TestPreviewNeverSendsTheWrite(t *testing.T) {
 			t.Errorf("%s: %s", c.tool, w.Error)
 		}
 		// The read drops the query, so what it found may not be what is written.
-		if asked := strings.Contains(w.Preview.Request.URL, "?"); asked != strings.Contains(w.Preview.Current.Note, "without the query") {
+		if asked := strings.Contains(w.Preview.Request.URL, "?"); asked != strings.Contains(w.Preview.Current.Note, "another record") {
 			t.Errorf("%s: note = %q for %s", c.tool, w.Preview.Current.Note, w.Preview.Request.URL)
 		}
 	}
@@ -281,8 +289,9 @@ func TestPreviewHonoursDenyRules(t *testing.T) {
 		t.Errorf("denied write: isError=%v class=%q, want a denied error", res.IsError, w.Class)
 	}
 	// A write that is allowed on a path that must not be read.
-	res, w, _ = callPreview(t, s, "store_put", map[string]any{"path": "/hidden/1", "body": `{"name":"y"}`})
-	if res.IsError || w.Preview.Current.Known || !strings.Contains(w.Preview.Current.Reason, "deny rule") {
+	// The app says so plainly, the text says why.
+	res, w, wire := callPreview(t, s, "store_put", map[string]any{"path": "/hidden/1", "body": `{"name":"y"}`})
+	if res.IsError || w.Preview.Current.Known || strings.Contains(w.Preview.Current.Reason, "deny rule") || !strings.Contains(wire, "deny rule") {
 		t.Errorf("denied read = %+v", w.Preview.Current)
 	}
 	if got := api.requests(); len(got) != 0 {
@@ -335,12 +344,12 @@ func TestPreviewRefusesBadInput(t *testing.T) {
 		})
 	}
 
-	_, w, _ := callPreview(t, s, "store_post", `{"path":"/x","body":"{nope"}`)
-	if w.Preview.Tool != "store_post" || len(w.Preview.Warnings) != 1 || !strings.Contains(w.Preview.Warnings[0], "valid JSON") {
+	_, w, wire := callPreview(t, s, "store_post", `{"path":"/x","body":"{nope"}`)
+	if w.Preview.Tool != "store_post" || len(w.Preview.Warnings) != 1 || !strings.Contains(w.Preview.Warnings[0], "well formed") || !strings.Contains(wire, "valid JSON") {
 		t.Errorf("arguments sent as text with a broken body: %+v", w.Preview)
 	}
-	_, w, _ = callPreview(t, s, "store_rename", map[string]any{"arg1": "b"})
-	if len(w.Preview.Warnings) != 1 || !strings.Contains(w.Preview.Warnings[0], "arg0 is empty") {
+	_, w, wire = callPreview(t, s, "store_rename", map[string]any{"arg1": "b"})
+	if len(w.Preview.Warnings) != 1 || !strings.Contains(w.Preview.Warnings[0], "address is empty") || !strings.Contains(wire, "arg0 is empty") {
 		t.Errorf("warnings = %q, want one for the empty arg0", w.Preview.Warnings)
 	}
 }

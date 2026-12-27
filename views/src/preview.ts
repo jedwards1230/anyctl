@@ -58,25 +58,118 @@ export function kindOf(p: WritePreview): Kind {
   return p.current.known ? "change" : "send";
 }
 
-/** The path of the request, for a record without a name. */
-export function pathOf(p: WritePreview): string {
-  if (p.request.jsonrpc) return p.request.method;
-  return p.request.url.replace(/^[a-z]+:\/\/[^/]*/i, "") || "/";
+/** Where a write goes, in words. `purpose` is what a named command is for. */
+export interface About {
+  service: string;
+  purpose?: string;
 }
 
-export function titleOf(p: WritePreview): string {
-  const name = p.current.label || pathOf(p);
+const ID_LIKE = /\d|^[^/]{25,}$/;
+
+/** The words of the request's address, without versions and ids. */
+function places(p: WritePreview): { words: string[]; endsInId: boolean } {
+  const path = p.request.jsonrpc
+    ? p.request.method.split(/[./]/)
+    : (p.request.url.replace(/^[a-z]+:\/\/[^/]*/i, "").split("?")[0] ?? "").split("/");
+  const parts = path.map(plain).filter((s) => s !== "" && !/^(api|rest|v\d+)$/i.test(s));
+  return {
+    words: parts.filter((s) => !ID_LIKE.test(s)).map((s) => humanizeKey(s)),
+    endsInId: ID_LIKE.test(parts.at(-1) ?? ""),
+  };
+}
+
+function plain(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** "Jobs › Restock": where a write goes when nothing else says it. */
+export function placeOf(p: WritePreview): string {
+  return places(p).words.join(" › ");
+}
+
+/** The record's own name, or the one the request gives a new record. */
+function nameOf(p: WritePreview): string | undefined {
+  if (p.current.label) return p.current.label;
+  if (p.current.known) return undefined;
+  const body = bodyOf(p);
+  for (const k of ["name", "title", "label"]) {
+    const v = body?.[k];
+    if (typeof v === "string" && v.trim() !== "") return v.length > 80 ? `${v.slice(0, 80)}…` : v;
+  }
+  return undefined;
+}
+
+function bodyOf(p: WritePreview): Record<string, unknown> | undefined {
+  try {
+    const body: unknown = JSON.parse(p.request.body ?? "");
+    return isPlainObject(body) ? body : undefined;
+  } catch {
+    return undefined; // The exact request still shows it.
+  }
+}
+
+/** What the write is about: its name, else the kind of record and the service. */
+export function thingOf(p: WritePreview, about: About): string {
+  const name = nameOf(p);
+  if (name) return name;
+  const { words, endsInId } = places(p);
+  const last = words.at(-1);
+  if (!last) return `something in ${about.service}`;
+  return endsInId ? `one of the ${last.toLowerCase()} in ${about.service}` : `${last} in ${about.service}`;
+}
+
+export function titleOf(p: WritePreview, about: About): string {
+  const thing = thingOf(p, about);
   switch (kindOf(p)) {
     case "delete":
-      return `Delete ${name}?`;
+      return `Delete ${thing}?`;
     case "change": {
       const n = (p.current.changes?.length ?? 0) + (p.current.more ?? 0);
-      if (n === 0) return `Nothing would change on ${name}`;
-      return `Change ${n === 1 ? "1 field" : `${n} fields`} on ${name}?`;
+      if (n === 0) return `Nothing would change on ${thing}`;
+      return `Change ${n === 1 ? "1 field" : `${n} fields`} on ${thing}?`;
     }
     default:
-      return p.request.jsonrpc ? `Call ${name}?` : `Send ${p.request.method} ${name}?`;
+      if (about.purpose) return `${capital(about.purpose)}?`;
+      return nameOf(p) ? `Send ${thing} to ${about.service}?` : `Send this to ${about.service}?`;
   }
+}
+
+/** The result, naming the thing. Only for a write the service accepted. */
+export function doneTitle(p: WritePreview, about: About): string {
+  switch (kindOf(p)) {
+    case "delete":
+      return `Deleted ${thingOf(p, about)}.`;
+    case "change":
+      return `Changed ${thingOf(p, about)}.`;
+    default: {
+      if (about.purpose) return `Sent to ${about.service}: ${about.purpose}.`;
+      if (nameOf(p)) return `Sent ${thingOf(p, about)} to ${about.service}.`;
+      const place = placeOf(p);
+      return `Sent to ${about.service}${place ? `: ${place}` : ""}.`;
+    }
+  }
+}
+
+/** Options in the address, such as "Delete files: Yes". They can matter most. */
+export function optionsOf(p: WritePreview): string {
+  const query = p.request.jsonrpc ? "" : (p.request.url.split("?")[1] ?? "");
+  const words: Record<string, string> = { true: "Yes", false: "No", "": "Yes" };
+  return query
+    .split("&")
+    .filter((s) => s !== "" && !s.includes("redacted"))
+    .map((s) => {
+      const [k = "", v = ""] = s.split("=").map((x) => plain(x.replace(/\+/g, " ")));
+      return `${humanizeKey(k)}: ${words[v] ?? v}`;
+    })
+    .join(", ");
+}
+
+export function capital(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 export function sendLabel(p: WritePreview): string {
@@ -101,6 +194,7 @@ export interface Row {
 function print(field: string, value: unknown): string {
   if (value === null || value === undefined) return "none";
   if (value === "") return "empty";
+  if (value === "<redacted>") return "hidden";
   if (Array.isArray(value)) {
     if (value.length === 0) return "none";
     if (value.every((v) => typeof v !== "object")) return value.join(", ");
@@ -111,13 +205,18 @@ function print(field: string, value: unknown): string {
 /** One row per field the write sets, or per fact about what it deletes. */
 export function rowsOf(p: WritePreview): Row[] {
   if (p.current.fields) {
-    return p.current.fields.map((f) => ({ field: f.field, to: print(f.field, f.value) }));
+    // An id tells a person nothing. The exact request still has it.
+    return p.current.fields
+      .filter((f) => !/(^|_)(id|uuid|guid)$/i.test(f.field) && !/[a-z]Id$/.test(f.field))
+      .map((f) => ({ field: f.field, to: print(f.field, f.value) }));
   }
   if (p.current.known) {
     return (p.current.changes ?? []).map((c) => {
       let from = c.new ? "not set" : print(c.field, c.from);
       let to = print(c.field, c.to);
-      if (from === to) {
+      if (from === to && to === "hidden") {
+        to = "hidden (new)";
+      } else if (from === to) {
         // Different values that read the same, such as 5 and "5".
         from = JSON.stringify(c.from);
         to = JSON.stringify(c.to);
@@ -126,15 +225,7 @@ export function rowsOf(p: WritePreview): Row[] {
     });
   }
   // Nothing to compare with: list what the request sends.
-  try {
-    const body: unknown = JSON.parse(p.request.body ?? "");
-    if (isPlainObject(body)) {
-      return Object.entries(body).map(([field, v]) => ({ field, to: print(field, v) }));
-    }
-  } catch {
-    // The exact request still shows it.
-  }
-  return [];
+  return Object.entries(bodyOf(p) ?? {}).map(([field, v]) => ({ field, to: print(field, v) }));
 }
 
 export function requestText(p: WritePreview): string {
@@ -214,16 +305,30 @@ export function outcomeOf(result: {
 }
 
 /** What reading the record again says after the service accepted the write. */
-export function afterwards(p: WritePreview, again: WritePreview | undefined): { text: string; ok: boolean } | undefined {
-  if (!again || !p.current.known) return undefined;
-  if (kindOf(p) === "delete") {
-    if (again.current.missing) return { ok: true, text: "Checked afterwards: it is gone." };
-    if (again.current.known) return { ok: false, text: "Checked afterwards: it is still there. The service may take a moment." };
-    return undefined;
+export function afterwards(
+  p: WritePreview,
+  again: WritePreview | undefined,
+  about: About,
+): { head: string; text: string; ok: boolean } {
+  const thing = thingOf(p, about);
+  const deleted = kindOf(p) === "delete";
+  const unread = {
+    ok: true,
+    head: `${about.service} accepted it: ${deleted ? "delete" : "change"} ${thing}.`,
+    text: "It couldn't be checked afterwards.",
+  };
+  if (!again || !p.current.known) return unread;
+  if (deleted) {
+    if (again.current.missing) return { ok: true, head: doneTitle(p, about), text: "Checked afterwards: it is gone." };
+    if (!again.current.known) return unread;
+    return { ok: false, head: `${thing} is still there`, text: `${about.service} accepted the delete, but may take a moment.` };
   }
-  if (!again.current.known) return undefined;
+  if (!again.current.known) return unread;
   const left = again.current.changes ?? [];
-  if (left.length === 0) return { ok: true, text: "Checked afterwards: the record matches the request." };
-  const names = left.map((c) => fieldLabel(c.field)).join(", ");
-  return { ok: false, text: `Checked afterwards: the record still differs in ${names}.` };
+  if (left.length === 0) return { ok: true, head: doneTitle(p, about), text: "Checked afterwards: it has the values you sent." };
+  return {
+    ok: false,
+    head: `${thing} doesn't have every new value`,
+    text: `${about.service} accepted the change, but this still differs: ${left.map((c) => fieldLabel(c.field)).join(", ")}.`,
+  };
 }

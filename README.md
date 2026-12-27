@@ -329,7 +329,10 @@ that isn't possible it says why and shows just the request.
 It is marked read-only, so hosts don't ask before running it. In a host with MCP Apps
 the preview has a button that calls the write tool with exactly those arguments, and
 the host asks for approval as usual. The app looks again before sending and stops when
-the record changed, sends once per press, and reports a lost answer as unknown.
+the record changed, sends once per press, and reports a lost answer as unknown. When a
+chat is reopened it reads the record again, and where there is nothing to read it warns
+that sending twice repeats the write. Each write tool it can preview names it in its
+description. The app uses plain words; the text result has the technical cause.
 
 - Credentials are never resolved for the request shown: they read `<redacted>`, and
   `{env.X}` stays as written. Current values of fields named like a credential
