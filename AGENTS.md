@@ -69,7 +69,11 @@ per invocation; the now-shipped MCP server reuses the same provider and emits
 one span per tool call (`<svc>_<command>`). Metrics remain future work.
 
 **Two faces, one executor**: the CLI and the MCP server (stdio or
-streamable-HTTP) both drive `engine.Execute`, so behavior is identical. On the
+streamable-HTTP) both drive `engine.Execute`, so behavior is identical, with one
+deliberate difference: **MCP caller input is literal data**. `handleVerb` sets
+`command.Command.Literal`, so the engine never template-expands those fields or
+reads an `@file` body; CLI verbs still do both for the local user. Any new engine
+code that reads a command field must go through `fieldExpander`. On the
 MCP face every tool takes an optional `dry_run` (previews, no network), error
 results are structured (`IsError` + text fallback + `StructuredContent
 {error,class,status}`), and each WRITE call emits one JSON mutation audit record

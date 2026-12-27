@@ -901,7 +901,7 @@ func verbSchema(verb, example string) json.RawMessage {
 		required = []string{"path"}
 	case "post", "put", "patch":
 		props["path"] = pathProp
-		props["body"] = map[string]any{"type": "string", "description": "optional inline JSON request body"}
+		props["body"] = map[string]any{"type": "string", "description": "optional inline JSON request body, sent as given"}
 		required = []string{"path"}
 	case "delete":
 		props["path"] = pathProp
