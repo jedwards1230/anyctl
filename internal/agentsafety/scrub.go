@@ -12,13 +12,10 @@
 package agentsafety
 
 import (
-	"net/url"
-	"sort"
 	"strings"
-)
 
-// redactedPlaceholder is the token a Scrubber substitutes for a secret value.
-const redactedPlaceholder = "<redacted>"
+	"github.com/jedwards1230/anyctl/internal/template"
+)
 
 // Scrubber replaces known secret values with <redacted> anywhere they appear in
 // a diagnostic string. It is built from a snapshot of resolved secret values and
@@ -29,61 +26,66 @@ const redactedPlaceholder = "<redacted>"
 // Field-position-agnostic by design: it matches on the value, so it does not
 // matter which part of the request carried the secret.
 type Scrubber struct {
-	values []string // deduped, non-empty, sorted longest-first
+	values []string // deduped, non-empty
 }
 
-// NewScrubber builds a Scrubber from secret values. It dedupes, drops empties,
-// and sorts longest-first so a short secret that is a substring of a longer one
-// does not pre-empt the longer match. A scrubber built from no usable values is
-// the identity transform.
+// NewScrubber builds a Scrubber from secret values. It dedupes and drops
+// empties. A scrubber built from no usable values is the identity transform.
 func NewScrubber(values []string) *Scrubber {
 	seen := make(map[string]struct{}, len(values))
 	out := make([]string, 0, len(values))
-	for _, raw := range values {
-		if raw == "" {
+	for _, v := range values {
+		if v == "" {
 			continue // never blanket-replace on an empty value
 		}
-		for _, v := range encodedForms(raw) {
-			if _, dup := seen[v]; dup {
-				continue
-			}
-			seen[v] = struct{}{}
-			out = append(out, v)
+		if _, dup := seen[v]; dup {
+			continue
 		}
+		seen[v] = struct{}{}
+		out = append(out, v)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if len(out[i]) != len(out[j]) {
-			return len(out[i]) > len(out[j]) // longest-first
-		}
-		return out[i] < out[j] // stable tiebreak
-	})
 	return &Scrubber{values: out}
 }
 
-// encodedForms returns v plus every form a template encoding filter
-// ({secret.X|query}, {secret.X|path}, chained up to two deep) can put on the
-// wire, so a percent-encoded secret in a logged URL is scrubbed too.
-func encodedForms(v string) []string {
-	escapes := []func(string) string{url.QueryEscape, url.PathEscape}
-	forms := []string{v}
-	for _, e1 := range escapes {
-		once := e1(v)
-		forms = append(forms, once)
-		for _, e2 := range escapes {
-			forms = append(forms, e2(once))
-		}
-	}
-	return forms
-}
-
-// Scrub replaces every occurrence of a known secret value with <redacted>. A
-// nil/empty scrubber (or empty text) returns the input unchanged. Never panics.
+// Scrub replaces every occurrence of a known secret value with <redacted>,
+// however the value was escaped (see matchEscaped). Occurrences that overlap,
+// of one secret or of several, collapse into one placeholder, so no fragment of
+// either survives. A nil/empty scrubber (or empty text) returns the input
+// unchanged. Never panics.
 func (s *Scrubber) Scrub(text string) string {
 	if s == nil || len(s.values) == 0 || text == "" {
 		return text
 	}
-	for _, v := range s.values {
-		text = strings.ReplaceAll(text, v, redactedPlaceholder)
+	var b strings.Builder
+	pos := 0 // text[:pos] has been written or redacted
+	for i := range len(text) {
+		end := s.longestMatch(text, i)
+		if end < 0 {
+			continue
+		}
+		if i >= pos {
+			b.WriteString(text[pos:i])
+			b.WriteString(template.Redacted)
+		}
+		pos = max(pos, end)
 	}
-	return text
+	if pos == 0 {
+		return text
+	}
+	b.WriteString(text[pos:])
+	return b.String()
+}
+
+// longestMatch returns the furthest end of any secret occurring at text[i], or
+// -1. An error body can be megabytes, so it first rules out bytes that can't
+// start an occurrence.
+func (s *Scrubber) longestMatch(text string, i int) int {
+	end := -1
+	t := text[i]
+	for _, v := range s.values {
+		if t == v[0] || t == '%' || t == '\\' || (t == '+' && v[0] == ' ') {
+			end = max(end, matchEscaped(text, i, v))
+		}
+	}
+	return end
 }

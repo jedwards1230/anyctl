@@ -173,7 +173,7 @@ func previewWrite(ctx context.Context, req *mcp.CallToolRequest, svc *manifest.S
 		ereq.Args, ereq.Flags, err = commandInputs(args, svc, target.command)
 	} else {
 		ereq.Flags = commonFlags(args)
-		ereq.Command, err = command.Verb(svc.Transport, target.verb, verbArgs(target.verb, args))
+		ereq.Command, err = verbCommand(svc, target.verb, args)
 		if err == nil {
 			ereq.Command.Preview = svc.Preview
 		}
@@ -206,8 +206,10 @@ func previewWrite(ctx context.Context, req *mcp.CallToolRequest, svc *manifest.S
 				fmt.Sprintf("arg%d is empty, so its place in the request is blank.", i))
 		}
 	}
-	if !p.JSONRPC && ereq.Command.Codec.Request != "form" && p.Body != "" &&
-		!strings.Contains(p.Body, "<redacted>") && !strings.Contains(p.Body, "{env.") && !json.Valid([]byte(p.Body)) {
+	// In a template's body these stand for a value the preview leaves out; in a
+	// literal one they are what gets sent.
+	hidden := !ereq.Command.Literal && (strings.Contains(p.Body, "<redacted>") || strings.Contains(p.Body, "{env."))
+	if !p.JSONRPC && ereq.Command.Codec.Request != "form" && p.Body != "" && !hidden && !json.Valid([]byte(p.Body)) {
 		out.warn("What this sends isn't well formed, so it may be refused.", "The request body isn't valid JSON.")
 	}
 

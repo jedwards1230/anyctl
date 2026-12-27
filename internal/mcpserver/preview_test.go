@@ -359,7 +359,8 @@ func TestPreviewJSONRPC(t *testing.T) {
 		Name: "store", BaseURL: "ws://127.0.0.1:1/api", Transport: "jsonrpc-ws",
 	})
 	_, w, _ := callPreview(t, s, "store_call", map[string]any{"method": "job.run", "params": `["{secret.x}",2]`})
-	if r := w.Preview.Request; r.Method != "job.run" || r.Body != `["<redacted>",2]` || w.Preview.Current.Known {
+	// The call sends its params as typed, so the preview shows them as typed.
+	if r := w.Preview.Request; r.Method != "job.run" || r.Body != `["{secret.x}",2]` || w.Preview.Current.Known {
 		t.Errorf("preview = %+v", w.Preview)
 	}
 }

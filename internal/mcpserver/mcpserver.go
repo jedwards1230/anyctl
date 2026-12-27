@@ -648,8 +648,10 @@ func limitArg(raw map[string]any) (int, error) {
 // command.Verb expects from the structured tool inputs (path/query/body or
 // method/params), synthesizes an ephemeral command, then runs the same
 // engine-execute-and-render path as handleCall. Like the CLI's execVerb, the
-// path/body/query/params are baked literally into the command, so the engine is
-// driven with Args: nil (verb commands do not use {arg.N} templating).
+// path/body/query/params are baked into the command, so the engine is driven
+// with Args: nil. Unlike the CLI, whose user owns the environment and files a
+// template or @file can reach, the caller here may be remote: the command is
+// marked Literal so its fields are sent as given.
 func handleVerb(
 	ctx context.Context,
 	req *mcp.CallToolRequest,
@@ -664,13 +666,25 @@ func handleVerb(
 		return errorResult(fmt.Sprintf("unmarshal arguments: %v", err)), nil
 	}
 
-	c, err := command.Verb(svc.Transport, verb, verbArgs(verb, raw))
+	c, err := verbCommand(svc, verb, raw)
 	if err != nil {
 		// e.g. missing path/method — surface as a tool-level error, never a panic.
 		return errorResult(err.Error()), nil
 	}
 
 	return executeAndRender(ctx, svc, c, nil, commonFlags(raw), nil, cfg, tracer, stderr), nil
+}
+
+// verbCommand builds the command a generic-verb call sends. Every field came
+// from the caller, so none of it is a template or an @file: the command is
+// Literal. The write tools and their preview must both build it here.
+func verbCommand(svc *manifest.Service, verb string, raw map[string]any) (*command.Command, error) {
+	c, err := command.Verb(svc.Transport, verb, verbArgs(verb, raw))
+	if err != nil {
+		return nil, err
+	}
+	c.Literal = true
+	return c, nil
 }
 
 // verbArgs maps the structured tool inputs of a generic-verb call to the
@@ -976,7 +990,7 @@ func verbSchema(verb, example string) json.RawMessage {
 		required = []string{"path"}
 	case "post", "put", "patch":
 		props["path"] = pathProp
-		props["body"] = map[string]any{"type": "string", "description": "optional inline JSON request body"}
+		props["body"] = map[string]any{"type": "string", "description": "optional inline JSON request body, sent as given"}
 		required = []string{"path"}
 	case "delete":
 		props["path"] = pathProp

@@ -48,7 +48,7 @@ func TestRedactSecretTokens(t *testing.T) {
 // TestDryRun renders the request line, redacts a secret-bearing header value and
 // body token, and uppercases the method.
 func TestDryRun(t *testing.T) {
-	out := DryRun("post", "https://h/api", map[string]string{"X-Token": "{secret.t}"}, []byte(`{"t":"{secret.t}"}`))
+	out := DryRun("post", "https://h/api", map[string]string{"X-Token": "{secret.t}"}, []byte(`{"t":"{secret.t}"}`), false)
 	if !strings.HasPrefix(out, "POST https://h/api\n") {
 		t.Errorf("missing request line: %q", out)
 	}
