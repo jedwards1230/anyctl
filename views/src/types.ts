@@ -33,16 +33,22 @@ export interface UiHints {
   badges?: Record<string, string>;
   sort?: { by?: string; dir?: "asc" | "desc" };
   drilldown?: Drilldown;
+  /** Dotted path to the nested list the other hints describe. */
+  rows?: string;
+  /** Open the list grouped by one field, adding up another. */
+  summary?: { by?: string; sum?: string };
 }
 
 /**
- * The tool to call when a row is opened, with the row's id in argument `arg`.
+ * The tool to call when a row is opened, with the row's `field` (its id when
+ * there is none) in argument `arg`.
  * The server resolves the manifest's command id to this, and leaves it out
  * when the command can't be called that way.
  */
 export interface Drilldown {
   tool: string;
   arg: string;
+  field?: string;
 }
 
 export interface AnyctlMeta {

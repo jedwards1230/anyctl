@@ -256,6 +256,19 @@ type UI struct {
 	Badges    map[string]string `yaml:"badges,omitempty" json:"badges,omitempty"`       // field -> badge style ("bool" only, today)
 	Sort      *UISort           `yaml:"sort,omitempty" json:"sort,omitempty"`           // default table sort
 	Drilldown string            `yaml:"drilldown,omitempty" json:"drilldown,omitempty"` // command id (same service, read, one arg) called with the row id when a row is opened
+
+	// DrilldownBy names the row field Drilldown passes instead of the id. Not
+	// sent as is: the MCP server folds it into the resolved drilldown.
+	DrilldownBy string     `yaml:"drilldown_by,omitempty" json:"-"`
+	Rows        string     `yaml:"rows,omitempty" json:"rows,omitempty"`       // dotted path to the nested list every other hint describes
+	Summary     *UISummary `yaml:"summary,omitempty" json:"summary,omitempty"` // open the list grouped and added up
+}
+
+// UISummary picks the grouping a list opens on. Either field may be empty: the
+// View then chooses it from the values, as it does without the hint.
+type UISummary struct {
+	By  string `yaml:"by,omitempty" json:"by,omitempty"`   // field to group rows by
+	Sum string `yaml:"sum,omitempty" json:"sum,omitempty"` // numeric field to add up per group
 }
 
 // UISort is the default sort column/direction for a table-view result.
@@ -269,7 +282,8 @@ type UISort struct {
 // hints) or the hints object.
 func (u UI) IsZero() bool {
 	return u.View == "" && len(u.Columns) == 0 && u.Primary == "" &&
-		len(u.Badges) == 0 && u.Sort == nil && u.Drilldown == ""
+		len(u.Badges) == 0 && u.Sort == nil && u.Drilldown == "" &&
+		u.DrilldownBy == "" && u.Rows == "" && u.Summary == nil
 }
 
 // Step is one stage in a composed command (Phase 3 execution; parsed in Phase 1).

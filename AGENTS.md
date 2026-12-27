@@ -167,10 +167,11 @@ fallback is unchanged): `{"result": <jq-filtered value>, "<FederationName>":
 {"service","command","title","ui"}}` (the wrapper key is `brand.FederationName`).
 Write tools and dry-run get neither the link
 nor StructuredContent. An optional per-command `ui:` hint block (`manifest.UI`,
-sibling of `output:` — `view`/`columns`/`primary`/`badges`/`sort`/`drilldown`) is
-DATA only (no HTML/URLs/secrets), so it stays portable; absent, the View
-auto-detects by shape. `drilldown` is a command id in the manifest; the server
-resolves it to `{tool, arg}` (`uiHints`) and drops one the View can't call. A
+sibling of `output:` — `view`/`columns`/`primary`/`badges`/`sort`/`drilldown`/
+`drilldown_by`/`rows`/`summary`) is DATA only (no HTML/URLs/secrets), so it stays
+portable; absent, the View auto-detects by shape. Hints describe the top-level
+value unless `rows` names a nested list. `drilldown` is a command id in the manifest; the server
+resolves it to `{tool, arg, field?}` (`uiHints`) and drops one the View can't call. A
 write-confirmation View is a later PR.
 
 > **The MCP wire strings are a pinned constant (`brand.FederationName`).** The

@@ -12,6 +12,8 @@
  * small `RenderHost` for the actions only a host can perform.
  */
 
+import { button, el, labelled } from "./dom";
+import { renderExplorer } from "./explore";
 import {
   findProblems,
   formatValue,
@@ -25,7 +27,18 @@ import {
   type Problem,
   type Tone,
 } from "./format";
-import type { Drilldown, UiHints } from "./types";
+import {
+  addUp,
+  declaredTotal,
+  measureLabel,
+  measureText,
+  rowCount,
+  summarize,
+  wrappedList,
+  type Row,
+  type Summary,
+} from "./summary";
+import type { UiHints } from "./types";
 
 export interface DrilldownOutcome {
   ok: boolean;
@@ -39,6 +52,8 @@ export interface RenderHost {
   callTool(name: string, args: Record<string, unknown>): Promise<DrilldownOutcome>;
   /** Open a link outside the sandboxed frame. Absent = plain anchor behaviour. */
   openLink?(url: string): void;
+  /** Post a message to the chat; false when refused. Absent = not offered. */
+  ask?(text: string): Promise<boolean>;
 }
 
 const NOOP_HOST: RenderHost = {
@@ -57,8 +72,10 @@ const MAX_PROBLEMS = 6;
 /** Table text longer than this wraps; past the second limit it is cut off. */
 const WRAP_CHARS = 40;
 const CLAMP_CHARS = 120;
-
-type Row = Record<string, unknown>;
+/** Rows drawn at a time. The filter and sort still cover all of them. */
+const PAGE_ROWS = 200;
+/** A table this narrow fits as it is, so it gets no column picker. */
+const PICKER_MIN_COLUMNS = 4;
 
 // ---------------------------------------------------------------------------
 // Entry points
@@ -72,7 +89,10 @@ export function renderResult(
   host: RenderHost = NOOP_HOST,
 ): void {
   try {
-    const formatted = renderBody(result, hints ?? undefined, host);
+    const ask = host.ask;
+    // A chat message has to say which result it is about.
+    const named = ask && title ? { ...host, ask: (text: string) => ask(`In "${title}": ${text}`) } : host;
+    const formatted = renderBody(result, hints ?? undefined, named);
     container.replaceChildren(
       el("div", "lc-view", renderHeader(result, title, formatted), formatted),
     );
@@ -128,9 +148,11 @@ function renderHeader(result: unknown, title: string | undefined, formatted: HTM
     toggle.title = "Show the raw JSON";
     actions.append(toggle);
   }
-  const copy = button("lc-btn", "Copy", () => void copyToClipboard(result, copy));
-  copy.title = "Copy the result as JSON";
-  actions.append(copy);
+  if (mayUseClipboard()) {
+    const copy = button("lc-btn", "Copy", () => void copyToClipboard(result, copy));
+    copy.title = "Copy the result as JSON";
+    actions.append(copy);
+  }
   header.append(actions);
   return header;
 }
@@ -149,15 +171,16 @@ function isScalarList(value: unknown): value is unknown[] {
 
 function renderBody(result: unknown, hints: UiHints | undefined, host: RenderHost): HTMLElement {
   if (result === null || result === undefined) return renderEmptyState("No data.");
-  if (hints?.view === "tree") return renderTree(result);
+  // With `rows`, the hints describe that list, not the object around it.
+  if (hints?.view === "tree" && !(hints.rows && isPlainObject(result))) return renderTree(result);
   if (hints?.view === "table" && Array.isArray(result)) {
     const rows = result.filter(isPlainObject);
-    if (rows.length > 0) return renderTable(rows, hints, host, 0);
+    if (rows.length > 0) return renderList(rows, hints, host, 0);
   }
   // Any other hint names a layout this shape can't take; the shape wins.
 
   if (Array.isArray(result) && result.length === 0) return renderEmptyState("No results.");
-  if (isRowList(result)) return renderTable(result, hints, host, 0);
+  if (isRowList(result)) return renderList(result, hints, host, 0);
   if (isScalarList(result)) return renderScalarList("", result, host);
   if (isPlainObject(result)) return renderRootRecord(result, hints, host);
   if (typeof result === "string") return renderText(result);
@@ -169,6 +192,21 @@ function renderRootRecord(obj: Row, hints: UiHints | undefined, host: RenderHost
   if (Object.values(obj).every(isEmpty)) return renderRecord(obj, hints, host, 0);
 
   const wrap = el("div", "lc-root");
+  const list = wrappedList(obj);
+  if (list) {
+    const listHints = hintsBelow(hints, list.key);
+    const summary = summarize(list.rows, listHints);
+    // {page, total, rows: [...]} is about its rows: they lead, the rest follows.
+    if (summary?.open) {
+      wrap.append(
+        renderGrouped(list.rows, summary, listHints, host, 0, declaredTotal(list.rest, list.rows)),
+      );
+      const rest = Object.entries(list.rest).filter(([, value]) => !isEmpty(value));
+      if (rest.length > 0) wrap.append(renderRest(rest));
+      return wrap;
+    }
+  }
+
   const problems = findProblems(obj);
   // In a short flat record the red field is already in plain sight.
   if (Object.keys(obj).length > FILTER_MIN_ROWS || problems.some((p) => p.path.length > 1)) {
@@ -176,6 +214,27 @@ function renderRootRecord(obj: Row, hints: UiHints | undefined, host: RenderHost
   }
   wrap.append(renderRecord(obj, hints, host, 0));
   return wrap;
+}
+
+/** The plain fields around a list, on one muted line. */
+function renderRest(fields: [string, unknown][]): HTMLElement {
+  const line = el("p", "lc-rest");
+  for (const [key, value] of fields) {
+    const text = Array.isArray(value) ? value.map(cellText).join(", ") : formatValue(key, value).text;
+    const item = el("span", `lc-tone-${toneFor(key, value) ?? "neutral"}`, `${humanizeKey(key)}: ${text}`);
+    item.title = key;
+    line.append(item);
+  }
+  return line;
+}
+
+/** The hints that apply to the value under `key`, following a `rows` path. */
+function hintsBelow(hints: UiHints | undefined, key: string): UiHints | undefined {
+  if (typeof hints?.rows !== "string") return undefined;
+  const [head, ...rest] = hints.rows.split(".");
+  if (head !== key) return undefined;
+  const { rows: _, ...own } = hints;
+  return rest.length > 0 ? { ...own, rows: rest.join(".") } : own;
 }
 
 function renderProblems(problems: Problem[]): HTMLElement {
@@ -207,7 +266,7 @@ function renderRecord(
 ): HTMLElement {
   const present = Object.keys(obj).filter((k) => !isEmpty(obj[k]));
   const empty = Object.keys(obj).filter((k) => isEmpty(obj[k]));
-  const primary = pickPrimary(present, hints);
+  const primary = pickPrimary(present, hints?.rows ? undefined : hints);
 
   const root = el("div", "lc-record");
   const fields = el("dl", "lc-fields");
@@ -224,7 +283,7 @@ function renderRecord(
     }
     const heading = labelled("h2", key);
     if (Array.isArray(value)) heading.append(el("span", "lc-count", String(value.length)));
-    const body = renderNested(key, value, host, depth + 1);
+    const body = renderNested(key, value, hintsBelow(hints, key), host, depth + 1);
     const section = el("section", "lc-section", heading, body);
     // A small flat object reads best as a card next to its siblings.
     if (isPlainObject(value) && Object.values(value).every(isInlineValue)) cards.append(section);
@@ -246,16 +305,59 @@ function isInlineValue(value: unknown): boolean {
   return isScalarList(value) || typeof value !== "object" || value === null;
 }
 
-function renderNested(key: string, value: unknown, host: RenderHost, depth: number): HTMLElement {
-  if (depth > MAX_SECTION_DEPTH) return renderTree(value);
-  if (isRowList(value)) return renderTable(value, undefined, host, depth);
-  if (isPlainObject(value)) return renderRecord(value, undefined, host, depth);
+function renderNested(
+  key: string,
+  value: unknown,
+  hints: UiHints | undefined,
+  host: RenderHost,
+  depth: number,
+): HTMLElement {
+  // A value the manifest points at is shown however deep it sits.
+  if (depth > MAX_SECTION_DEPTH && !hints) return renderTree(value);
+  if (hints?.view === "tree" && !hints.rows) return renderTree(value);
+  if (isRowList(value)) return renderList(value, hints, host, depth);
+  if (isPlainObject(value)) return renderRecord(value, hints, host, depth);
   if (isScalarList(value)) return renderScalarList(key, value, host);
   return renderTree(value);
 }
 
 function pickPrimary(keys: string[], hints: UiHints | undefined): string | undefined {
   return hints?.primary && keys.includes(hints.primary) ? hints.primary : guessPrimary(keys);
+}
+
+// ---------------------------------------------------------------------------
+// List: grouped, or as a table
+// ---------------------------------------------------------------------------
+
+function renderList(
+  rows: Row[],
+  hints: UiHints | undefined,
+  host: RenderHost,
+  depth: number,
+): HTMLElement {
+  // Deep down there is no room for more than a table, unless the manifest
+  // points at this very list.
+  const summary = depth <= 1 || hints ? summarize(rows, hints) : undefined;
+  if (!summary) return renderTable(rows, hints, host, depth);
+  return renderGrouped(rows, summary, hints, host, depth);
+}
+
+function renderGrouped(
+  rows: Row[],
+  summary: Summary,
+  hints: UiHints | undefined,
+  host: RenderHost,
+  depth: number,
+  declared?: number,
+): HTMLElement {
+  return renderExplorer(rows, summary, {
+    declaredTotal: declared,
+    drillField: hints?.drilldown?.field,
+    table: (toSummary) => renderTable(rows, hints, host, depth, { measure: summary.sum, toSummary }),
+    record: (row) => renderRecord(row, undefined, host, depth + 1),
+    drill: (row) => drillLoader(row, hints, host),
+    ask: host.ask,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -298,9 +400,11 @@ function rowId(row: Row): unknown {
   return row["id"] ?? row["Id"] ?? row["ID"];
 }
 
+const collator = new Intl.Collator(undefined, { numeric: true });
+
 function compareValues(a: unknown, b: unknown): number {
   if (typeof a === "number" && typeof b === "number") return a - b;
-  return cellText(a).localeCompare(cellText(b), undefined, { numeric: true });
+  return collator.compare(cellText(a), cellText(b));
 }
 
 function cellText(value: unknown): string {
@@ -313,17 +417,23 @@ function renderTable(
   hints: UiHints | undefined,
   host: RenderHost,
   depth: number,
+  grouped?: { measure: string | undefined; toSummary: HTMLElement },
 ): HTMLElement {
-  const { columns, hidden, primary } = pickColumns(rows, hints);
-  const drilldown = typeof hints?.drilldown?.tool === "string" ? hints.drilldown : undefined;
+  const { columns: initial, hidden, primary } = pickColumns(rows, hints);
+  const all = [...new Set([...initial, ...unionKeys(rows)])];
+  let columns = initial;
 
   let sortBy = hints?.sort?.by && columns.includes(hints.sort.by) ? hints.sort.by : undefined;
   let sortDir: "asc" | "desc" = hints?.sort?.dir === "desc" ? "desc" : "asc";
   let filterText = "";
+  let limit = PAGE_ROWS;
+  /** What the filter searches, per row. Built on first use, dropped with the columns. */
+  let searchable: Map<Row, string> | undefined;
 
   const root = el("div", "lc-table-view");
   const count = el("span", "lc-count");
   count.setAttribute("aria-live", "polite");
+  const toolbar = el("div", "lc-toolbar");
   if (rows.length >= FILTER_MIN_ROWS) {
     const input = el("input", "lc-filter");
     input.type = "search";
@@ -331,52 +441,112 @@ function renderTable(
     input.setAttribute("aria-label", "Filter rows");
     input.addEventListener("input", () => {
       filterText = input.value.trim().toLowerCase();
+      limit = PAGE_ROWS;
       renderRows();
     });
-    root.append(el("div", "lc-toolbar", input, count));
+    toolbar.append(input, count);
   } else if (depth === 0) {
-    root.append(el("div", "lc-toolbar", count));
+    toolbar.append(count);
   }
+  if (toolbar.childElementCount > 0 && all.length >= PICKER_MIN_COLUMNS) toolbar.append(columnsButton());
+  if (grouped) toolbar.append(grouped.toSummary);
+  if (toolbar.childElementCount > 0) root.append(toolbar);
 
   const tbody = el("tbody");
   const headRow = el("tr");
   const headers = new Map<string, HTMLTableCellElement>();
-  for (const col of columns) {
-    const filled = rows.map((r) => r[col]).filter((v) => !isEmpty(v));
-    const numeric = filled.length > 0 && filled.every((v) => typeof v === "number");
-    // Drop "_gb" from the heading only when every cell prints its own unit.
-    const unitInCells = numeric && filled.every((v) => formatValue(col, v).unitInText);
-    const sortButton = button("lc-sort", "", () => {
-      sortDir = sortBy === col && sortDir === "asc" ? "desc" : "asc";
-      sortBy = col;
-      renderRows();
-    });
-    sortButton.append(labelled("span", col, unitInCells), el("span", "lc-sort-arrow"));
-    const th = el("th", numeric ? "lc-num" : "", sortButton);
-    th.scope = "col";
-    headers.set(col, th);
-    headRow.append(th);
-  }
-  const wrap = el(
-    "div",
-    depth === 0 ? "lc-table-wrap" : "lc-table-wrap lc-nested",
-    el("table", "lc-table", el("thead", "", headRow), tbody),
+  root.append(
+    el(
+      "div",
+      depth === 0 ? "lc-table-wrap" : "lc-table-wrap lc-nested",
+      el("table", "lc-table", el("thead", "", headRow), tbody),
+    ),
   );
-  root.append(wrap);
+  const more = button("lc-btn lc-more", "", () => {
+    const from = limit;
+    limit += PAGE_ROWS;
+    renderRows();
+    // The button may be gone now, so the keyboard continues at the new rows.
+    if (more.hidden) (tbody.children[from] as HTMLElement | undefined)?.focus();
+  });
+  root.append(more);
   if (hidden.length > 0) {
     root.append(
       el("p", "lc-empty-fields", `Empty in every row: ${hidden.map((k) => humanizeKey(k)).join(", ")}`),
     );
   }
 
+  /** "Columns", with a checkbox per field that opens below the toolbar. */
+  function columnsButton(): HTMLElement {
+    const boxes = all.map((key) => {
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = columns.includes(key);
+      box.addEventListener("change", () => {
+        const chosen = all.filter((_, i) => boxes[i]!.checked);
+        columns = chosen;
+        // An empty table would have no way to say what is missing.
+        for (const b of boxes) b.disabled = b.checked && chosen.length === 1;
+        if (sortBy !== undefined && !columns.includes(sortBy)) sortBy = undefined;
+        searchable = undefined;
+        renderHead();
+        renderRows();
+      });
+      return box;
+    });
+    const picker = el(
+      "div",
+      "lc-picker",
+      ...all.map((key, i) => el("label", "", boxes[i]!, labelled("span", key))),
+    );
+    picker.setAttribute("role", "group");
+    picker.setAttribute("aria-label", "Columns to show");
+    const toggle = button("lc-btn", "Columns", () => {
+      const open = !picker.isConnected;
+      toggle.setAttribute("aria-expanded", String(open));
+      if (open) toolbar.after(picker);
+      else picker.remove();
+    });
+    toggle.setAttribute("aria-expanded", "false");
+    return toggle;
+  }
+
+  function renderHead(): void {
+    headers.clear();
+    for (const col of columns) {
+      const filled = rows.map((r) => r[col]).filter((v) => !isEmpty(v));
+      const numeric = filled.length > 0 && filled.every((v) => typeof v === "number");
+      // Drop "_gb" from the heading only when every cell prints its own unit.
+      const unitInCells = numeric && filled.every((v) => formatValue(col, v).unitInText);
+      const sortButton = button("lc-sort", "", () => {
+        sortDir = sortBy === col && sortDir === "asc" ? "desc" : "asc";
+        sortBy = col;
+        limit = PAGE_ROWS;
+        renderRows();
+      });
+      sortButton.append(labelled("span", col, unitInCells), el("span", "lc-sort-arrow"));
+      const th = el("th", numeric ? "lc-num" : "", sortButton);
+      th.scope = "col";
+      headers.set(col, th);
+    }
+    headRow.replaceChildren(...headers.values());
+  }
+
+  function searchText(row: Row): string {
+    searchable ??= new Map();
+    let text = searchable.get(row);
+    if (text === undefined) {
+      text = columns
+        .map((col) => `${cellText(row[col])}\n${formatValue(col, row[col]).text}`)
+        .join("\n")
+        .toLowerCase();
+      searchable.set(row, text);
+    }
+    return text;
+  }
+
   function visibleRows(): Row[] {
-    const shown = filterText
-      ? rows.filter((row) =>
-          columns.some((col) =>
-            `${cellText(row[col])}\n${formatValue(col, row[col]).text}`.toLowerCase().includes(filterText),
-          ),
-        )
-      : rows;
+    const shown = filterText ? rows.filter((row) => searchText(row).includes(filterText)) : rows;
     if (sortBy === undefined) return shown;
     const col = sortBy;
     const dir = sortDir === "desc" ? -1 : 1;
@@ -395,9 +565,15 @@ function renderTable(
       else th.removeAttribute("aria-sort");
     }
     const visible = visibleRows();
-    const total = `${rows.length} row${rows.length === 1 ? "" : "s"}`;
+    const total = rowCount(rows.length);
     count.textContent = visible.length === rows.length ? total : `${visible.length} of ${total}`;
-    tbody.replaceChildren(...visible.map(renderRow));
+    if (visible.length !== rows.length && grouped?.measure !== undefined) {
+      const sum = measureText(grouped.measure, addUp(visible, grouped.measure));
+      count.textContent += `, ${measureLabel(grouped.measure).toLowerCase()} ${sum}`;
+    }
+    tbody.replaceChildren(...visible.slice(0, limit).map(renderRow));
+    more.hidden = visible.length <= limit;
+    more.textContent = `Show ${Math.min(PAGE_ROWS, visible.length - limit)} more`;
   }
 
   function renderRow(row: Row): HTMLTableRowElement {
@@ -416,34 +592,46 @@ function renderTable(
       );
       tr.append(td);
     }
-    const load = detailLoader(row, drilldown, host, depth);
+    const load = detailLoader(row, hints, host, depth);
     if (load) makeExpandable(tr, columns.length, load);
     return tr;
   }
 
+  renderHead();
   renderRows();
   return root;
 }
 
+/** Loads the drilldown tool's result for a row, when the manifest names one. */
+function drillLoader(
+  row: Row,
+  hints: UiHints | undefined,
+  host: RenderHost,
+): (() => Promise<HTMLElement>) | undefined {
+  const drilldown = hints?.drilldown;
+  if (typeof drilldown?.tool !== "string") return undefined;
+  const value = drilldown.field ? row[drilldown.field] : rowId(row);
+  if (isEmpty(value) || typeof value === "object") return undefined;
+  return async () => {
+    // Tool arguments are declared as strings, whatever type the field has.
+    const outcome = await host.callTool(drilldown.tool, { [drilldown.arg]: String(value) });
+    if (!outcome.ok) throw new Error(outcome.errorMessage ?? "Drilldown failed.");
+    return renderBody(outcome.value, undefined, host);
+  };
+}
+
 /**
- * What opening a row shows: the drilldown tool's result when the manifest
- * names one, else the row itself when a cell had to be shortened.
+ * What opening a table row shows: the drilldown tool's result when there is
+ * one, else the row itself when a cell had to be shortened.
  */
 function detailLoader(
   row: Row,
-  drilldown: Drilldown | undefined,
+  hints: UiHints | undefined,
   host: RenderHost,
   depth: number,
 ): (() => Promise<HTMLElement>) | undefined {
-  const id = rowId(row);
-  if (drilldown && !isEmpty(id)) {
-    return async () => {
-      // Tool arguments are declared as strings, whatever type the id has.
-      const outcome = await host.callTool(drilldown.tool, { [drilldown.arg]: String(id) });
-      if (!outcome.ok) throw new Error(outcome.errorMessage ?? "Drilldown failed.");
-      return renderBody(outcome.value, undefined, host);
-    };
-  }
+  const drill = drillLoader(row, hints, host);
+  if (drill) return drill;
   if (Object.values(row).some(isShortened)) {
     return async () => renderRecord(row, undefined, host, depth + 1);
   }
@@ -616,13 +804,21 @@ function buildJsonNode(value: unknown, depth: number): HTMLElement {
   return el("span", typeof value === "number" ? "lc-json-num" : "lc-json-bool", String(value));
 }
 
+/** False when the frame is known to be denied; browsers that can't say count as allowed. */
+function mayUseClipboard(): boolean {
+  const { featurePolicy } = document as Document & {
+    featurePolicy?: { allowsFeature(name: string): boolean };
+  };
+  return navigator.clipboard !== undefined && featurePolicy?.allowsFeature("clipboard-write") !== false;
+}
+
 async function copyToClipboard(value: unknown, btn: HTMLButtonElement): Promise<void> {
   const original = btn.textContent;
   try {
     await navigator.clipboard.writeText(JSON.stringify(value, null, 2));
     btn.textContent = "Copied";
   } catch {
-    // Some hosts don't grant the frame clipboard access.
+    // Not every browser says up front that the frame has no access.
     btn.textContent = "Copy failed";
   }
   btn.disabled = true;
@@ -630,38 +826,4 @@ async function copyToClipboard(value: unknown, btn: HTMLButtonElement): Promise<
     btn.textContent = original;
     btn.disabled = false;
   }, 1500);
-}
-
-// ---------------------------------------------------------------------------
-// DOM helpers
-// ---------------------------------------------------------------------------
-
-/** Create an element. Strings become text nodes, so result data is never HTML. */
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className = "",
-  ...children: (Node | string)[]
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  node.append(...children);
-  return node;
-}
-
-function button(className: string, label: string, onClick: () => void): HTMLButtonElement {
-  const btn = el("button", className, label);
-  btn.type = "button";
-  btn.addEventListener("click", onClick);
-  return btn;
-}
-
-/** A readable field label that keeps the original key in its tooltip. */
-function labelled<K extends "dt" | "h2" | "span">(
-  tag: K,
-  key: string,
-  dropUnit = false,
-): HTMLElementTagNameMap[K] {
-  const node = el(tag, "", humanizeKey(key, dropUnit));
-  node.title = key;
-  return node;
 }

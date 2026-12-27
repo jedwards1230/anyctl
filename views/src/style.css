@@ -35,6 +35,8 @@
    * leaves room for the title, toolbar and padding.
    */
   --lc-panel-max: clamp(200px, var(--lc-host-height, 720px) - 120px, 600px);
+  /* The grouped view keeps its headline and pickers above the scrolling list. */
+  --lc-list-max: clamp(200px, var(--lc-host-height, 960px) - 260px, 700px);
 }
 
 * {
@@ -127,7 +129,7 @@ body {
   color: var(--lc-text);
 }
 
-:is(.lc-btn, .lc-sort, .lc-link, .lc-filter, .lc-row-clickable):focus-visible {
+:is(.lc-btn, .lc-sort, .lc-link, .lc-filter, .lc-row-clickable, .lc-explore button, .lc-select):focus-visible {
   outline: 2px solid var(--lc-accent);
   outline-offset: 1px;
 }
@@ -340,13 +342,14 @@ body {
 
 .lc-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   margin-bottom: 10px;
 }
 
 .lc-filter {
-  flex: 1 1 160px;
+  flex: 1 1 220px;
   min-width: 0;
   padding: 6px 10px;
   border: 1px solid var(--lc-border);
@@ -487,6 +490,207 @@ body {
   position: sticky;
   left: 14px;
   width: calc(100cqi - 28px);
+}
+
+.lc-more {
+  margin-top: 8px;
+}
+
+.lc-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  max-height: 150px;
+  margin-bottom: 10px;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--lc-border);
+  border-radius: var(--lc-radius);
+  background: var(--lc-bg-2);
+}
+
+/* Make room for the picker instead of growing past the host's height limit. */
+.lc-picker + .lc-table-wrap {
+  max-height: calc(var(--lc-panel-max) - 150px);
+}
+
+.lc-picker label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  min-height: 28px;
+  overflow-wrap: anywhere;
+}
+
+.lc-picker input {
+  margin: 0;
+  accent-color: var(--lc-accent);
+}
+
+/* Grouped list ------------------------------------------------------------ */
+
+.lc-explore,
+.lc-page {
+  min-width: 0;
+}
+
+.lc-page {
+  font-size: 15px;
+}
+
+.lc-page p {
+  margin: 0;
+}
+
+.lc-page > .lc-head {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.lc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 10px 0 6px;
+}
+
+.lc-controls label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  color: var(--lc-text-muted);
+  font-size: 13px;
+}
+
+.lc-select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 4px 8px;
+  border: 1px solid var(--lc-border);
+  border-radius: var(--lc-radius);
+  background: var(--lc-bg);
+  color: var(--lc-text);
+  font: inherit;
+}
+
+.lc-to-table {
+  margin-left: auto;
+}
+
+.lc-scroll {
+  max-height: var(--lc-list-max);
+  overflow: auto;
+}
+
+.lc-line {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lc-line:hover {
+  background: var(--lc-bg-2);
+}
+
+/* The list clips its overflow, so a ring outside the line would be cut. */
+.lc-explore .lc-line:focus-visible {
+  outline-offset: -2px;
+}
+
+.lc-cut {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lc-group {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 12px;
+  min-width: 0;
+}
+
+.lc-value,
+.lc-when {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lc-flag {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.lc-bar {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 0 3px 3px 0;
+  background: var(--lc-accent);
+}
+
+.lc-bar-below {
+  background: var(--lc-danger);
+}
+
+.lc-back,
+.lc-ask {
+  min-height: 40px;
+  padding: 4px 13px;
+  border: 1px solid var(--lc-border);
+  border-radius: var(--lc-radius);
+  background: var(--lc-bg);
+  color: var(--lc-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.lc-back {
+  max-width: 100%;
+  min-height: 44px;
+  padding-left: 0;
+  overflow: hidden;
+  border-color: transparent;
+  background: none;
+  color: var(--lc-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lc-ask:disabled {
+  color: var(--lc-text-muted);
+  cursor: default;
+}
+
+.lc-row-body {
+  margin: 10px 0;
+}
+
+.lc-rest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 0;
+  color: var(--lc-text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 /* Text and JSON ---------------------------------------------------------- */

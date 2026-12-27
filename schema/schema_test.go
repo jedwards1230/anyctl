@@ -384,6 +384,23 @@ func TestSchemaAndValidateAgree(t *testing.T) {
 			wantValid: true,
 		},
 		{
+			name: "ui rows, summary and drilldown_by (both accept)",
+			yaml: "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n" +
+				"    ui:\n      rows: data.items\n      summary: { by: kind, sum: cost }\n" +
+				"      drilldown: get\n      drilldown_by: sku\n",
+			wantValid: true,
+		},
+		{
+			name:      "ui.drilldown_by without drilldown (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui:\n      drilldown_by: sku\n",
+			wantValid: false,
+		},
+		{
+			name:      "unknown ui.summary key (both reject)",
+			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui:\n      summary: { chart: bar }\n",
+			wantValid: false,
+		},
+		{
 			name:      "ui.view bad enum (both reject)",
 			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui:\n      view: chart\n",
 			wantValid: false,

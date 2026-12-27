@@ -43,7 +43,7 @@ export function isEmpty(value: unknown): boolean {
 
 const ACRONYMS = new Set([
   "acl", "api", "cpu", "db", "dns", "gpu", "http", "https", "id", "ip", "json", "mcp", "nfs",
-  "os", "ram", "rpm", "sso", "ssh", "ssl", "tls", "tpm", "ttl", "ui", "uri", "url", "uuid", "vpn",
+  "os", "ram", "rpm", "sku", "sso", "ssh", "ssl", "tls", "tpm", "ttl", "ui", "uri", "url", "uuid", "vpn",
 ]);
 
 /** A trailing size unit, as `size_gb`, `freeGiB` or `sizeBytes`. */
@@ -61,8 +61,21 @@ function splitWords(key: string): string[] {
     .filter(Boolean);
 }
 
-function lowerWords(key: string): string[] {
-  return splitWords(key).map((w) => w.toLowerCase());
+const wordCache = new Map<string, string[]>();
+
+/** Cached: a table asks about the same few keys once per cell. */
+export function lowerWords(key: string): string[] {
+  let words = wordCache.get(key);
+  if (words === undefined) {
+    words = splitWords(key).map((w) => w.toLowerCase());
+    wordCache.set(key, words);
+  }
+  return words;
+}
+
+/** Does the name end in a unit that can be added up (bytes, seconds)? */
+export function hasQuantityUnit(key: string): boolean {
+  return [SIZE_UNIT, SECONDS_UNIT, MILLIS_UNIT].some((unit) => unit.test(key));
 }
 
 /**
@@ -181,7 +194,7 @@ function isHealthFlag(key: string): boolean {
 }
 
 /** Is this a free-text error field ("lastError", "error_message")? */
-function isErrorText(words: string[]): boolean {
+export function isErrorText(words: string[]): boolean {
   const last = words.at(-1) ?? "";
   return ERROR_WORDS.has(last) || (last === "message" && ERROR_WORDS.has(words.at(-2) ?? ""));
 }
@@ -283,6 +296,23 @@ const UNGROUPED_WORDS = new Set([
   "build", "code", "id", "index", "number", "pid", "port", "serial", "uid", "gid", "version", "year",
 ]);
 
+/** Numbers that identify something rather than measure it (codes, ports, years). */
+export function isIdentifierNumber(key: string): boolean {
+  return UNGROUPED_WORDS.has(lowerWords(key).at(-1) ?? "");
+}
+
+/** The moment a value stands for, in ms, or undefined when it isn't a time. */
+export function timeOf(key: string, value: unknown): number | undefined {
+  if (typeof value === "string") {
+    const ms = ISO_DATETIME.test(value) ? Date.parse(value) : NaN;
+    return Number.isNaN(ms) ? undefined : ms;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value)) return undefined;
+  if (!TIME_WORDS.has(lowerWords(key).at(-1) ?? "")) return undefined;
+  if (value >= 1e9 && value < 5e9) return value * 1000;
+  return value >= 1e12 && value < 5e12 ? value : undefined;
+}
+
 /** Print one scalar. Objects and arrays fall back to compact JSON. */
 export function formatValue(key: string, value: unknown, ctx: FormatContext = {}): Formatted {
   if (value === null || value === undefined) return { text: "" };
@@ -328,16 +358,31 @@ function formatNumber(key: string, value: number, ctx: FormatContext): Formatted
     return { text: `${trimNumber(value, ctx)} ${label}`, unitInText: true };
   }
 
-  const words = lowerWords(key);
-  const last = words.at(-1) ?? "";
-  if (TIME_WORDS.has(last) && Number.isInteger(value)) {
-    if (value >= 1e9 && value < 5e9) return formatTime(value * 1000, exact, ctx);
-    if (value >= 1e12 && value < 5e12) return formatTime(value, exact, ctx);
-  }
-  if (UNGROUPED_WORDS.has(last)) return { text: exact };
+  const ms = timeOf(key, value);
+  if (ms !== undefined) return formatTime(ms, exact, ctx);
+  if (isIdentifierNumber(key)) return { text: exact };
 
   const text = trimNumber(value, ctx);
   return text.replace(/[^\d.-]/g, "") === exact ? { text } : { text, title: exact };
+}
+
+// Building an Intl formatter costs far more than using one, and a table prints
+// thousands of values with the same few settings.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+
+function numberFormat(locale: string | undefined, opts: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const key = `${locale}${JSON.stringify(opts)}`;
+  let format = numberFormats.get(key);
+  if (format === undefined) numberFormats.set(key, (format = new Intl.NumberFormat(locale, opts)));
+  return format;
+}
+
+function dateFormat(locale: string | undefined, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale}${JSON.stringify(opts)}`;
+  let format = dateFormats.get(key);
+  if (format === undefined) dateFormats.set(key, (format = new Intl.DateTimeFormat(locale, opts)));
+  return format;
 }
 
 /** Group thousands from 10,000 up and drop float noise (0.30000000000000004). */
@@ -347,7 +392,7 @@ function trimNumber(value: number, ctx: FormatContext): string {
     if (Math.abs(value) < 1) opts.maximumSignificantDigits = 3;
     else opts.maximumFractionDigits = 2;
   }
-  return new Intl.NumberFormat(ctx.locale, opts).format(value);
+  return numberFormat(ctx.locale, opts).format(value);
 }
 
 export function formatDuration(seconds: number): string {
@@ -386,10 +431,7 @@ function formatTime(ms: number, raw: string, ctx: FormatContext): Formatted {
   // Go and .NET both send year 1 for "not set".
   if (date.getUTCFullYear() <= 1) return { text: "Never", title: raw };
 
-  const exact = new Intl.DateTimeFormat(ctx.locale, {
-    dateStyle: "medium",
-    timeStyle: "long",
-  }).format(date);
+  const exact = dateFormat(ctx.locale, { dateStyle: "medium", timeStyle: "long" }).format(date);
   const delta = ms - (ctx.now ?? Date.now());
   const age = Math.abs(delta) / 1000;
   if (age < 60) return { text: delta <= 0 ? "Just now" : "In under a minute", title: exact };
@@ -398,6 +440,15 @@ function formatTime(ms: number, raw: string, ctx: FormatContext): Formatted {
     const n = `${Math.floor(age / (size as number))}${label}`;
     return { text: delta < 0 ? `${n} ago` : `in ${n}`, title: exact };
   }
-  const day = new Intl.DateTimeFormat(ctx.locale, { dateStyle: "medium" }).format(date);
+  const day = dateFormat(ctx.locale, { dateStyle: "medium" }).format(date);
   return { text: day, title: exact };
+}
+
+/** Clock time in the viewer's zone, to tell apart rows an age would lump together. */
+export function formatClock(ms: number, withDay: boolean, ctx: FormatContext = {}): string {
+  return dateFormat(ctx.locale, {
+    ...(withDay && { month: "short", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(ms));
 }

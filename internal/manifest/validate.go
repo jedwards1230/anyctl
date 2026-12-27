@@ -275,6 +275,9 @@ func validateUI(id string, ui UI) error {
 	if ui.Sort != nil && !validUISortDirs[ui.Sort.Dir] {
 		return fmt.Errorf("command %q: ui.sort.dir must be asc|desc, got %q", id, ui.Sort.Dir)
 	}
+	if ui.DrilldownBy != "" && ui.Drilldown == "" {
+		return fmt.Errorf("command %q: ui.drilldown_by needs ui.drilldown, the command to call with that field", id)
+	}
 	return nil
 }
 

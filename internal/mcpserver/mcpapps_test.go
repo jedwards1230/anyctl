@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -534,6 +536,68 @@ func TestDrilldownHintResolvesToCallableTool(t *testing.T) {
 			call(got["tool"].(string), map[string]any{got["arg"].(string): "7"})
 			if gotPath != "/items/7" {
 				t.Errorf("drilldown call hit %q, want /items/7", gotPath)
+			}
+		})
+	}
+}
+
+// TestUIHintsWireForm pins the ui value a View receives. A manifest written
+// before rows/summary/drilldown_by existed must produce exactly the same JSON
+// as it did then, and drilldown_by travels only inside the drilldown it is for.
+func TestUIHintsWireForm(t *testing.T) {
+	cases := []struct {
+		name string
+		ui   manifest.UI
+		want string
+	}{
+		{"no hints", manifest.UI{}, `null`},
+		{
+			"hints from before",
+			manifest.UI{View: "table", Columns: []string{"id"}, Primary: "id", Sort: &manifest.UISort{By: "id"}, Drilldown: "item"},
+			`{"view":"table","columns":["id"],"primary":"id","sort":{"by":"id"},"drilldown":{"tool":"svc_item","arg":"arg0"}}`,
+		},
+		{
+			"drilldown by another field",
+			manifest.UI{Drilldown: "item", DrilldownBy: "sku"},
+			`{"drilldown":{"tool":"svc_item","arg":"arg0","field":"sku"}}`,
+		},
+		{"unusable drilldown takes its field with it", manifest.UI{Drilldown: "nope", DrilldownBy: "sku"}, `{}`},
+		{
+			"nested list with a summary",
+			manifest.UI{Rows: "items", Summary: &manifest.UISummary{By: "kind", Sum: "cost"}},
+			`{"rows":"items","summary":{"by":"kind","sum":"cost"}}`,
+		},
+		{"summary alone counts as a hint", manifest.UI{Summary: &manifest.UISummary{}}, `{"summary":{}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, `[{"id":7,"sku":"A-7"}]`)
+			}))
+			t.Cleanup(ts.Close)
+			loaded := &manifest.Loaded{Services: map[string]*manifest.Service{
+				"svc": {
+					Name: "svc", BaseURL: ts.URL, Transport: "http",
+					Commands: map[string]manifest.Command{
+						"list": {Method: "GET", Path: "/items", UI: tc.ui},
+						"item": {Method: "GET", Path: "/items/{arg0}"},
+					},
+				},
+			}}
+			tracer := noop.NewTracerProvider().Tracer("test")
+			srv := mcpserver.BuildServer(loaded, loaded.Config, "v0", tracer, io.Discard, mcpserver.Options{})
+			res, err := connectClientServer(t, srv).CallTool(context.Background(), &mcp.CallToolParams{Name: "svc_list"})
+			if err != nil {
+				t.Fatalf("CallTool: %v", err)
+			}
+			// Compared decoded, since the client side re-orders object keys.
+			var want any
+			if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+				t.Fatalf("bad want: %v", err)
+			}
+			if got := decodeStructured(t, res.StructuredContent).Anyctl.UI; !reflect.DeepEqual(got, want) {
+				t.Errorf("anyctl.ui = %v, want %v", got, want)
 			}
 		})
 	}

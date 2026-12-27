@@ -95,6 +95,18 @@ function makeHost(): RenderHost {
         });
       },
     }),
+    // Without the capability, nothing offers to write to the chat.
+    ...(app.getHostCapabilities()?.message && {
+      async ask(text: string) {
+        try {
+          const res = await app.sendMessage({ role: "user", content: [{ type: "text", text }] });
+          return !res.isError;
+        } catch (err) {
+          console.error("anyctl view: host refused the message", err);
+          return false;
+        }
+      },
+    }),
     async callTool(name, args) {
       try {
         const res = await app.callServerTool({ name, arguments: args });

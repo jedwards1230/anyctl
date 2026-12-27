@@ -57,11 +57,18 @@ needed while iterating on `views/`.
   mean good or bad, decided from the key name and value only. Never add a rule
   for one service; anything not clearly recognised stays as it came. No DOM, so
   `src/format.test.ts` covers it (`npm test`, Node's built-in runner).
+- `src/summary.ts` — the analysis behind a grouped list: which fields can group
+  the rows, which can be added up, what to start with, and whether the list opens
+  grouped or as a table. Same rules as `format.ts`: names and values only, no DOM,
+  covered by `src/summary.test.ts`.
+- `src/explore.ts` — draws that grouped list and the steps into it (group, row).
+- `src/dom.ts` — small element helpers. Text goes in as text nodes only.
 - `src/render.ts` — host-agnostic shape-adaptive renderer (record / table /
   chips / tree). Builds DOM nodes, never HTML strings, so result data can't
   inject markup. Takes a small `RenderHost` abstraction for the table
   drilldown feature instead of depending on the SDK directly, so it can be
-  exercised by other harnesses without a real MCP Apps host.
+  exercised by other harnesses without a real MCP Apps host. Tables draw 200 rows
+  at a time; the filter and sort cover all of them.
 - `src/types.ts` — the `AnyctlPayload`/`UiHints` types mirroring the Go-side
   `structuredContent` wrapper (`{ result, anyctl: { service, command, title,
   ui } }`).
