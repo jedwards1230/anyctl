@@ -33,6 +33,9 @@ func newRecorder(t *testing.T, answers map[string]string) *recorder {
 		r.mu.Lock()
 		r.seen = append(r.seen, req.Method+" "+req.URL.RequestURI())
 		r.mu.Unlock()
+		if req.Header.Get("X-HTTP-Method-Override") != "" && req.Method == http.MethodGet {
+			t.Error("the read carries the write's headers")
+		}
 		if req.Method != http.MethodGet {
 			_, _ = io.WriteString(w, `{}`)
 			return
@@ -65,6 +68,7 @@ func previewService(baseURL string) *manifest.Service {
 			"list":    {Method: "GET", Path: "/items"},
 			"rename":  {Method: "PATCH", Path: "/items/{arg0|path}", Body: `{"name":"{arg1}","key":"{secret.api_key}"}`, Headers: map[string]string{"X-Extra": "{secret.api_key}", "X-Env": "{env.STORE_TEST_KEY}"}},
 			"wrapped": {Method: "PUT", Path: "/wrapped/1", Body: `{"name":"b"}`, Preview: manifest.Preview{Unwrap: "result"}},
+			"zap":     {Method: "DELETE", Path: "{arg0}", Headers: map[string]string{"X-HTTP-Method-Override": "DELETE"}},
 			"steps":   {Method: "POST", Steps: []manifest.Step{{ID: "a", Method: "POST", Path: "/a"}}},
 		},
 	}
@@ -203,6 +207,7 @@ func TestPreviewNeverSendsTheWrite(t *testing.T) {
 		{"store_delete", map[string]any{"path": "/items/1?_method=DELETE"}},
 		{"store_post", map[string]any{"path": "/items", "body": `{"name":"b"}`}},
 		{"store_rename", map[string]any{"arg0": "1", "arg1": "b", "query": "force=true"}},
+		{"store_zap", map[string]any{"arg0": "/items/1?_method=DELETE"}},
 	}
 	for _, c := range calls {
 		res, w, _ := callPreview(t, s, c.tool, c.args)
@@ -211,8 +216,8 @@ func TestPreviewNeverSendsTheWrite(t *testing.T) {
 		}
 	}
 	got := api.requests()
-	if len(got) != 4 {
-		t.Errorf("requests = %q, want one read per PUT, PATCH, DELETE", got)
+	if len(got) != 5 {
+		t.Errorf("requests = %q, want one read per PUT, PATCH and DELETE", got)
 	}
 	for _, r := range got {
 		if r != "GET /items/1" {
