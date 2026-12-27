@@ -1,6 +1,13 @@
 package agentsafety
 
-import "testing"
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestScrubberLongestFirst(t *testing.T) {
 	// "abc" is a substring of "abcdef"; longest-first ordering must redact the
@@ -82,5 +89,42 @@ func TestScrubberEncodedForms(t *testing.T) {
 				t.Errorf("Scrub(%q) = %q, want %q", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+// TestScrubberReencodedForms covers encodings nobody asked for: net/url escapes
+// a raw value when it prints a URL (keeping "/" in a path), a server may use
+// lowercase hex, and %q or JSON escapes quotes and backslashes.
+func TestScrubberReencodedForms(t *testing.T) {
+	const secret = `a/b "c"\d+é%41`
+	s := NewScrubber([]string{secret})
+	u := &url.URL{Scheme: "https", Host: "h", Path: "/t/" + secret}
+	j, _ := json.Marshal(map[string]string{"k": secret})
+	for name, in := range map[string]string{
+		"url path":      u.String(),
+		"lowercase hex": "x=" + strings.ToLower(url.QueryEscape(secret)),
+		"triple":        "x=" + url.QueryEscape(url.QueryEscape(url.QueryEscape(secret))),
+		"quoted":        fmt.Sprintf("Get %q: refused", "https://h/?k="+secret),
+		"json":          string(j),
+		"ascii quoted":  strconv.QuoteToASCII(secret),
+	} {
+		got := s.Scrub(in)
+		if !strings.Contains(got, "<redacted>") || strings.Contains(got, "41") {
+			t.Errorf("%s: Scrub(%q) = %q", name, in, got)
+		}
+	}
+	if got := s.Scrub("a/b unrelated %41"); got != "a/b unrelated %41" {
+		t.Errorf("partial match was scrubbed: %q", got)
+	}
+}
+
+// TestScrubberOverlappingSecrets proves neither of two overlapping secrets
+// leaves a fragment behind, and a secret never matches inside a placeholder.
+func TestScrubberOverlappingSecrets(t *testing.T) {
+	if got := NewScrubber([]string{"abcd", "cdefg"}).Scrub("x abcdefg y"); got != "x <redacted> y" {
+		t.Errorf("overlap = %q", got)
+	}
+	if got := NewScrubber([]string{"longsecret", "red"}).Scrub("longsecret"); got != "<redacted>" {
+		t.Errorf("placeholder rewritten: %q", got)
 	}
 }
