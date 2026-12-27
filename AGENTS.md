@@ -157,7 +157,7 @@ CLI: `internal/cli/catalog_install.go`. `.github/actions/validate-catalog` is th
 composite action third-party repos point CI at; `examples/catalog/` (singular) is
 the reference catalog.
 
-## MCP Apps result View (read tools only)
+## MCP Apps Views (result and confirm)
 
 Every read tool (`!Write`, incl. the generic `<svc>_get`) carries
 `_meta.ui.resourceUri = "ui://<FederationName>/result"` — one universal
@@ -175,8 +175,19 @@ sibling of `output:` — `view`/`columns`/`primary`/`badges`/`sort`/`drilldown`/
 `drilldown_by`/`rows`/`summary`) is DATA only (no HTML/URLs/secrets), so it stays
 portable; absent, the View auto-detects by shape. Hints describe the top-level
 value unless `rows` names a nested list. `drilldown` is a command id in the manifest; the server
-resolves it to `{tool, arg, field?}` (`uiHints`) and drops one the View can't call. A
-write-confirmation View is a later PR.
+resolves it to `{tool, arg, field?}` (`uiHints`) and drops one the View can't call.
+
+Write tools have no View. Instead each service with one gets a read-only
+`<svc>_preview` tool (`preview.go`, not under `--read-only`, and a manifest command
+called `preview` wins), linked to `ui://<FederationName>/confirm`
+(`confirm.html`, same build). Its rules, all tested in `preview_test.go`: it sends
+no write; it is per service, because gateways restrict callers by tool name; it
+resolves no secret for the request it shows (`engine.PreviewRequest`); its only
+network call is a plain GET of the write's own path (`engine.ReadCurrent`), without
+the write's query, headers or body and subject to `deny:`; current values of
+credential-like fields are masked. `preview: {read_back, unwrap}` (service or
+command) tunes the read. The View calls the real write tool with exactly the
+previewed arguments, so the host still asks for approval.
 
 > **The MCP wire strings are a pinned constant (`brand.FederationName`).** The
 > MCP server name, the result-View resource URI, and the StructuredContent

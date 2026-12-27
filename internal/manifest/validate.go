@@ -116,6 +116,9 @@ func validate(s *Service) error {
 	if _, err := CompileDeny(s); err != nil {
 		return err
 	}
+	if err := validatePreview(s.Preview); err != nil {
+		return err
+	}
 	for id, c := range s.Commands {
 		if err := validateCommand(id, c, s); err != nil {
 			return err
@@ -230,6 +233,9 @@ func validateCommand(id string, c Command, s *Service) error {
 	if err := validateUI(id, c.UI); err != nil {
 		return err
 	}
+	if err := validatePreview(c.Preview); err != nil {
+		return fmt.Errorf("command %q: %w", id, err)
+	}
 	if err := checkTemplateFilters(c.Headers, c.Path, c.Query, c.Body, c.Params); err != nil {
 		return fmt.Errorf("command %q: %w", id, err)
 	}
@@ -277,6 +283,16 @@ func validateUI(id string, ui UI) error {
 	}
 	if ui.DrilldownBy != "" && ui.Drilldown == "" {
 		return fmt.Errorf("command %q: ui.drilldown_by needs ui.drilldown, the command to call with that field", id)
+	}
+	return nil
+}
+
+// dottedPath is a path of field names, without the leading dot of a jq filter.
+var dottedPath = regexp.MustCompile(`^[^.\s]+(\.[^.\s]+)*$`)
+
+func validatePreview(p Preview) error {
+	if p.Unwrap != "" && !dottedPath.MatchString(p.Unwrap) {
+		return fmt.Errorf("preview.unwrap must be a dotted path of field names like data.item, got %q", p.Unwrap)
 	}
 	return nil
 }

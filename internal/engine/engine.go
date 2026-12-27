@@ -189,7 +189,7 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 	}
 
 	// Apply trailing-slash rule BEFORE appending query string.
-	path = applyTrailingSlash(svc, path)
+	path = applyPathRules(svc, path)
 
 	// Deny rules run on the final path, before anything is sent.
 	if err := checkDeny(svc, cmd.Method, path, shownPath); err != nil {
@@ -273,13 +273,23 @@ type noSecrets struct{}
 func (noSecrets) Secret(string) (string, error) { return template.Redacted, nil }
 
 // previewHTTP renders the --dry-run message for an http request without
-// resolving any secret. The URL shows args and vars expanded, {secret.X} as
-// <redacted> and {env.X} as written; headers and body show their templates.
+// resolving any secret. Headers and body show their templates.
+func previewHTTP(flags Flags, svc *manifest.Service, cmd *command.Command, ep resolvedEndpoint, authSpec manifest.Auth, env template.Env) (string, error) {
+	url, err := previewURL(flags, svc, cmd, ep, env)
+	if err != nil {
+		return "", err
+	}
+	headers := agentsafety.MergeAuthPreview(cmd.Headers, authSpec, cmd.NoAuth)
+	return agentsafety.DryRun(cmd.Method, url, headers, []byte(cmd.Body), cmd.Literal), nil
+}
+
+// previewURL returns the full URL an http request would use, with args and vars
+// expanded, {secret.X} as <redacted> and {env.X} as written.
 //
 // Deny rules still apply. They run on the real path except that a {secret.X} in
 // it is a placeholder, so a rule that depends on a secret's own value is only
 // decided when the request is made.
-func previewHTTP(flags Flags, svc *manifest.Service, cmd *command.Command, ep resolvedEndpoint, authSpec manifest.Auth, env template.Env) (string, error) {
+func previewURL(flags Flags, svc *manifest.Service, cmd *command.Command, ep resolvedEndpoint, env template.Env) (string, error) {
 	show := fieldExpander(cmd, env.Preview)
 	shownPath, err := show(cmd.Path)
 	if err != nil {
@@ -292,7 +302,7 @@ func previewHTTP(flags Flags, svc *manifest.Service, cmd *command.Command, ep re
 	if err != nil {
 		return "", fmt.Errorf("expand path: %w", err)
 	}
-	if err := checkDeny(svc, cmd.Method, applyTrailingSlash(svc, path), shownPath); err != nil {
+	if err := checkDeny(svc, cmd.Method, applyPathRules(svc, path), shownPath); err != nil {
 		return "", err
 	}
 
@@ -300,7 +310,7 @@ func previewHTTP(flags Flags, svc *manifest.Service, cmd *command.Command, ep re
 	if err != nil {
 		return "", err
 	}
-	url := joinURL(base, applyTrailingSlash(svc, shownPath))
+	url := joinURL(base, applyPathRules(svc, shownPath))
 	query, err := buildQuery(cmd, show, flags)
 	if err != nil {
 		return "", err
@@ -308,12 +318,11 @@ func previewHTTP(flags Flags, svc *manifest.Service, cmd *command.Command, ep re
 	if query != "" {
 		url += "?" + query
 	}
-	headers := agentsafety.MergeAuthPreview(cmd.Headers, authSpec, cmd.NoAuth)
-	return agentsafety.DryRun(cmd.Method, url, headers, []byte(cmd.Body), cmd.Literal), nil
+	return url, nil
 }
 
-// applyTrailingSlash applies the service's path_rules.trailing_slash quirk.
-func applyTrailingSlash(svc *manifest.Service, path string) string {
+// applyPathRules applies the service's path_rules to an expanded request path.
+func applyPathRules(svc *manifest.Service, path string) string {
 	if svc.PathRules.TrailingSlash == "before-query" && !strings.HasSuffix(path, "/") {
 		return path + "/"
 	}

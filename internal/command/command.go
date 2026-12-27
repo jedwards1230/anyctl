@@ -27,7 +27,8 @@ type Command struct {
 	Pagination manifest.Pagination
 	Output     manifest.Output
 	MCPIgnore  bool
-	UI         manifest.UI // MCP Apps result-View hints (Phase 2); zero value = no hints
+	UI         manifest.UI      // MCP Apps result-View hints (Phase 2); zero value = no hints
+	Preview    manifest.Preview // how to read back the record a write changes
 	Steps      []manifest.Step
 	Write      bool // non-GET / mutating jsonrpc — informational only (binary gates nothing)
 
@@ -59,6 +60,7 @@ func FromManifest(svc *manifest.Service) map[string]*Command {
 			Output:     resolveOutput(c.Output, svc.Output),
 			MCPIgnore:  c.MCPIgnore,
 			UI:         c.UI,
+			Preview:    c.Preview.Over(svc.Preview),
 			Steps:      c.Steps,
 			Write:      isWrite(svc.Transport, c.Method),
 		}

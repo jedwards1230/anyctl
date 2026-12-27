@@ -335,6 +335,43 @@ commands:
     ui: { rows: rows, summary: { by: team, sum: cost } }
 ```
 
+### Preview a write
+
+Each service with a write tool also has `<svc>_preview`. It takes the name of a write
+tool and the arguments you would give it, and returns the request without sending it.
+For a PUT, PATCH or DELETE it first reads the same path with a plain GET, and shows
+what would change next to the current values, and which fields a PUT leaves out. When
+that isn't possible it says why and shows just the request.
+
+It is marked read-only, so hosts don't ask before running it. In a host with MCP Apps
+the preview has a button that calls the write tool with exactly those arguments, and
+the host asks for approval as usual. The app looks again before sending and stops when
+the record changed, sends once per press, and reports a lost answer as unknown. When a
+chat is reopened it reads the record again, and where there is nothing to read it warns
+that sending twice repeats the write. Each write tool it can preview names it in its
+description. The app uses plain words; the text result has the technical cause.
+
+- Credentials are never resolved for the request shown: they read `<redacted>`, and
+  `{env.X}` stays as written. Current values of fields named like a credential
+  (`password`, `api_key`, `token`, …) are masked.
+- [Deny rules](#deny-rules) apply to the write and to the read.
+- Multi-step commands have no preview, since their later requests depend on earlier
+  answers. `--read-only` has no write tools, so it has no preview tool either.
+- The preview tool reads whatever path the write names. In a gateway that allows tools
+  by name, give it to callers who may also use `<svc>_get`.
+
+A service, or one command, can say how to find the record:
+
+```yaml
+preview:
+  unwrap: result      # the record is inside {"result": {...}}; a dotted path
+  read_back: false    # never GET the path first (for APIs where that has an effect);
+                      # true also reads it for a POST
+```
+
+anyctl versions before this hint reject a manifest that has it, so update every host
+before a catalog uses it.
+
 **Security:** a `--http` bind to loopback is unauthenticated (network
 reachability is the boundary). A bind to any non-loopback address *refuses to
 start* without a bearer token (`--auth-token-file` or `ANYCTL_MCP_AUTH_TOKEN`,

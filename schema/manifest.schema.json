@@ -56,6 +56,7 @@
     },
     "pagination": { "$ref": "#/definitions/pagination" },
     "output": { "$ref": "#/definitions/output" },
+    "preview": { "$ref": "#/definitions/preview" },
     "commands": {
       "type": "object",
       "additionalProperties": { "$ref": "#/definitions/command" },
@@ -319,6 +320,7 @@
         "pagination": { "$ref": "#/definitions/pagination" },
         "mcp_ignore": { "type": "boolean", "description": "Hide this command from the MCP tool set." },
         "ui": { "$ref": "#/definitions/ui" },
+        "preview": { "$ref": "#/definitions/preview" },
         "steps": {
           "type": "array",
           "items": { "$ref": "#/definitions/step" },
@@ -334,6 +336,22 @@
         { "required": ["method"] },
         { "required": ["steps"] }
       ]
+    },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the MCP preview tool (<service>_preview) finds the record a write would change (http only). Set it for the service, or for one command to override that. Never affects how the write is sent.",
+      "properties": {
+        "read_back": {
+          "type": "boolean",
+          "description": "Read the write's own path with a plain GET to show current values. Default: true for PUT, PATCH and DELETE, false for other methods. Set false where a GET of that path has an effect or is expensive."
+        },
+        "unwrap": {
+          "type": "string",
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)*$",
+          "description": "Dotted path to the record inside the answer (\"result\", \"data.item\"), for an API that wraps its answers. A request body wrapped the same way is unwrapped too."
+        }
+      }
     },
     "ui": {
       "type": "object",

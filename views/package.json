@@ -3,9 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Universal adaptive result View for anyctl's MCP Apps integration (table/record/tree renderer)",
+  "description": "Views for anyctl's MCP Apps integration: the adaptive result View and the confirm View",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && VIEW=result vite build && VIEW=confirm vite build",
     "test": "node --test src/*.test.ts",
     "watch": "vite build --watch",
     "dev": "vite"

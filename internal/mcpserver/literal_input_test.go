@@ -386,3 +386,90 @@ func TestNetworkErrorKeepsSecretOut(t *testing.T) {
 		assertNoSentinel(t, "span", fmt.Sprintf("%v %v %v", s.Status(), s.Attributes(), s.Events()))
 	}
 }
+
+// TestPreviewInputIsLiteral proves the preview tool treats a generic write's
+// arguments as the write itself does: the request shown is the literal text, and
+// the read-back it really sends carries no expanded value either.
+func TestPreviewInputIsLiteral(t *testing.T) {
+	file := plantSentinels(t)
+	up := &upstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	loaded := sentinelLoaded(ts.URL)
+	session := connectClientServer(t, mcpserver.BuildServer(loaded, loaded.Config, "v0", noop.NewTracerProvider().Tracer("test"), io.Discard, mcpserver.Options{}))
+
+	for _, tool := range []string{"testsvc_post", "testsvc_put", "testsvc_patch", "testsvc_delete"} {
+		for _, payload := range []string{"{env." + sentinelEnvName + "}", "{secret.tok}", "{region}", "${d.alpha}", "@" + file} {
+			t.Run(tool+"/"+payload, func(t *testing.T) {
+				path := "/x/" + strings.TrimPrefix(payload, "@")
+				args := map[string]any{"path": path}
+				if tool != "testsvc_delete" {
+					args["body"] = payload
+				}
+				res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "testsvc_preview", Arguments: map[string]any{"tool": tool, "arguments": args}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, sent := resultText(t, res), up.take()
+				assertNoSentinel(t, "preview result", out)
+				assertNoSentinel(t, "read-back request", sent)
+				if res.IsError {
+					t.Fatalf("preview failed: %s", out)
+				}
+				if tool != "testsvc_post" && !strings.Contains(sent, "path="+path+"\n") {
+					t.Errorf("read-back should use the literal path %q:\n%s", path, sent)
+				}
+				b, err := json.Marshal(res.StructuredContent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got struct {
+					Preview struct {
+						Request struct {
+							URL      string `json:"url"`
+							Body     string `json:"body"`
+							BodyFile string `json:"body_file"`
+						} `json:"request"`
+					} `json:"preview"`
+				}
+				if err := json.Unmarshal(b, &got); err != nil {
+					t.Fatal(err)
+				}
+				r := got.Preview.Request
+				if want, _ := args["body"].(string); r.Body != want || r.BodyFile != "" || r.URL != ts.URL+path {
+					t.Errorf("request = %+v, want url %s and body %q", r, ts.URL+path, want)
+				}
+			})
+		}
+	}
+}
+
+// TestPreviewDeniedPathHidesSecret proves a refusal of either the previewed
+// write or its read-back names the path without the credential in it.
+func TestPreviewDeniedPathHidesSecret(t *testing.T) {
+	plantSentinels(t)
+	up := &upstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+	for _, method := range []string{"DELETE", "GET"} {
+		t.Run(method, func(t *testing.T) {
+			loaded := sentinelLoaded(ts.URL)
+			svc := loaded.Services["testsvc"]
+			svc.Commands["wipe"] = manifest.Command{Method: "DELETE", Path: "/locked/{secret.tok}/{env." + sentinelEnvName + "}"}
+			svc.Deny = []manifest.DenyRule{{Methods: []string{method}, Paths: []string{"/locked/**"}, Reason: "kept"}}
+			session := connectClientServer(t, mcpserver.BuildServer(loaded, loaded.Config, "v0", noop.NewTracerProvider().Tracer("test"), io.Discard, mcpserver.Options{}))
+			res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "testsvc_preview", Arguments: map[string]any{"tool": "testsvc_wipe", "arguments": map[string]any{}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := resultText(t, res)
+			assertNoSentinel(t, "denied preview", out)
+			if res.IsError != (method == "DELETE") || !strings.Contains(out, "deny rule") && !strings.Contains(out, "denied") {
+				t.Errorf("isError=%v, want the deny rule reported: %s", res.IsError, out)
+			}
+			if sent := up.take(); sent != "" {
+				t.Errorf("a denied path was requested: %s", sent)
+			}
+		})
+	}
+}
