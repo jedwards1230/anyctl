@@ -52,11 +52,18 @@ var validPaginationStyles = map[string]bool{
 // validUIViews is the exhaustive set of renderers the View understands.
 // Empty means "auto-detect by result shape".
 var validUIViews = map[string]bool{
-	"":       true,
-	"table":  true,
-	"record": true,
-	"tree":   true,
+	"":         true,
+	"table":    true,
+	"record":   true,
+	"tree":     true,
+	"grid":     true,
+	"capacity": true,
+	"presence": true,
 }
+
+// imageHost matches a lower-case DNS name and nothing else: no scheme, port,
+// path or wildcard, and no IP address (the last label starts with a letter).
+var imageHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$`)
 
 // validUISortDirs is the exhaustive set of ui.sort.dir values.
 var validUISortDirs = map[string]bool{
@@ -118,6 +125,11 @@ func validate(s *Service) error {
 	}
 	if err := validatePreview(s.Preview); err != nil {
 		return err
+	}
+	for _, host := range s.ImageHosts {
+		if !imageHost.MatchString(host) {
+			return fmt.Errorf("image_hosts: %q must be one exact host name in lower case, like images.example.com (no https://, port, path or *)", host)
+		}
 	}
 	for id, c := range s.Commands {
 		if err := validateCommand(id, c, s); err != nil {
@@ -276,13 +288,46 @@ func validateCommand(id string, c Command, s *Service) error {
 // (mcpserver.warnUnusableDrilldowns).
 func validateUI(id string, ui UI) error {
 	if !validUIViews[ui.View] {
-		return fmt.Errorf("command %q: ui.view must be one of table|record|tree, got %q", id, ui.View)
+		return fmt.Errorf("command %q: ui.view must be one of table|record|tree|grid|capacity|presence, got %q", id, ui.View)
 	}
 	if ui.Sort != nil && !validUISortDirs[ui.Sort.Dir] {
 		return fmt.Errorf("command %q: ui.sort.dir must be asc|desc, got %q", id, ui.Sort.Dir)
 	}
 	if ui.DrilldownBy != "" && ui.Drilldown == "" {
 		return fmt.Errorf("command %q: ui.drilldown_by needs ui.drilldown, the command to call with that field", id)
+	}
+	return validateUILayout(id, ui)
+}
+
+// validateUILayout checks the hints that belong to one layout: a layout needs
+// its fields to draw anything, and a hint for another layout would do nothing.
+func validateUILayout(id string, ui UI) error {
+	for _, h := range []struct {
+		name, view string
+		set        bool
+	}{
+		{"image", "grid", ui.Image != ""},
+		{"dim_unless", "grid", ui.DimUnless != ""},
+		{"total", "capacity", ui.Total != ""},
+		{"free", "capacity", ui.Free != ""},
+		{"used", "capacity", ui.Used != ""},
+		{"warn_above", "capacity", ui.WarnAbove != nil},
+		{"online", "presence", ui.Online != ""},
+		{"since", "presence", ui.Since != ""},
+	} {
+		if h.set && ui.View != h.view {
+			return fmt.Errorf("command %q: ui.%s only works with ui.view: %s", id, h.name, h.view)
+		}
+	}
+	switch {
+	case ui.View == "grid" && ui.Image == "":
+		return fmt.Errorf("command %q: ui.view grid needs ui.image, the field with the picture's address", id)
+	case ui.View == "capacity" && (ui.Total == "" || (ui.Free == "") == (ui.Used == "")):
+		return fmt.Errorf("command %q: ui.view capacity needs ui.total and either ui.free or ui.used", id)
+	case ui.View == "presence" && ui.Online == "":
+		return fmt.Errorf("command %q: ui.view presence needs ui.online, the field that says a row is online", id)
+	case ui.WarnAbove != nil && !(*ui.WarnAbove >= 0 && *ui.WarnAbove < 100): // also catches .nan
+		return fmt.Errorf("command %q: ui.warn_above must be a percentage between 0 and 100, got %v", id, *ui.WarnAbove)
 	}
 	return nil
 }

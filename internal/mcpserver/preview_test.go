@@ -169,7 +169,7 @@ func TestPreviewToolRegistration(t *testing.T) {
 	// Each previewable write says where its preview is, and nothing else does.
 	for name, tool := range tools {
 		_, verb, _ := strings.Cut(name, "_")
-		want := strings.HasPrefix(name, "store_") && !slices.Contains([]string{"preview", "list", "get", "steps"}, verb)
+		want := strings.HasPrefix(name, "store_") && !slices.Contains([]string{"preview", "show", "list", "get", "steps"}, verb)
 		if got := strings.Contains(tool.Description, "store_preview"); got != want {
 			t.Errorf("%s: description %q mentions the preview: %v, want %v", name, tool.Description, got, want)
 		}
@@ -191,8 +191,8 @@ func TestPreviewToolRegistration(t *testing.T) {
 			t.Errorf("%s must stay a write tool without a View", w)
 		}
 	}
-	// A manifest command of the same id wins.
-	if ui, _ := tools["taken_preview"].Meta["ui"].(map[string]any); ui["resourceUri"] != "ui://anyctl/result" {
+	// A manifest command of the same id wins, and is a read tool like any other.
+	if tools["taken_preview"].Meta["ui"] != nil {
 		t.Errorf("taken_preview = %v, want the manifest's own command", tools["taken_preview"].Meta)
 	}
 

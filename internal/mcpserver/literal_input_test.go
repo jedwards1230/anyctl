@@ -436,6 +436,9 @@ func TestPreviewInputIsLiteral(t *testing.T) {
 					t.Fatal(err)
 				}
 				r := got.Preview.Request
+				if _, hasBody := args["body"]; hasBody != strings.Contains(out, "isn't valid JSON") {
+					t.Errorf("body %v is sent as typed, so the preview should say it isn't JSON: %s", args["body"], out)
+				}
 				if want, _ := args["body"].(string); r.Body != want || r.BodyFile != "" || r.URL != ts.URL+path {
 					t.Errorf("request = %+v, want url %s and body %q", r, ts.URL+path, want)
 				}
@@ -469,6 +472,155 @@ func TestPreviewDeniedPathHidesSecret(t *testing.T) {
 			}
 			if sent := up.take(); sent != "" {
 				t.Errorf("a denied path was requested: %s", sent)
+			}
+		})
+	}
+}
+
+// TestShowInputIsLiteral proves the show tool adds no way around the literal
+// input rule: whatever is passed through it reaches the upstream exactly as if
+// the read tool itself had been called, and never as a template or a file.
+func TestShowInputIsLiteral(t *testing.T) {
+	file := plantSentinels(t)
+	up := &upstream{}
+	ts := httptest.NewServer(up)
+	defer ts.Close()
+
+	loaded := sentinelLoaded(ts.URL)
+	svc := loaded.Services["testsvc"]
+	svc.Commands["find"] = manifest.Command{
+		Method: "GET", Path: "/find/{arg0}", Query: "q={arg0}",
+		Headers: map[string]string{"X-Arg": "{arg0}"}, Body: "{arg0}",
+	}
+	// The filter matters: without one a pipeline returns all of its vars.
+	svc.Commands["steps"] = manifest.Command{Output: manifest.Output{Filter: ".ok"}, Steps: []manifest.Step{{
+		ID: "one", Method: "GET", Path: "/steps/{arg0}", Query: "q={arg0}",
+		Headers: map[string]string{"X-Arg": "{arg0}"}, Body: "{arg0}",
+		Extract: map[string]string{"ok": ".ok"},
+	}}}
+	for _, readOnly := range []bool{false, true} {
+		stderr := &syncBuffer{}
+		session := connectClientServer(t, mcpserver.BuildServer(loaded, loaded.Config, "v0", noop.NewTracerProvider().Tracer("test"), stderr, mcpserver.Options{ReadOnly: readOnly}))
+		call := func(t *testing.T, name string, args any) (*mcp.CallToolResult, string) {
+			t.Helper()
+			res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := up.take()
+			assertNoSentinel(t, name+" result", resultText(t, res))
+			assertNoSentinel(t, name+" upstream request", sent)
+			return res, sent
+		}
+		for _, tool := range []string{"testsvc_find", "testsvc_steps"} {
+			for _, payload := range []string{"{env." + sentinelEnvName + "}", "{env." + sentinelEnvName + "|query}", "{secret.tok}", "{region}", "{arg0}", "${d.alpha}", "@" + file} {
+				for _, dry := range []bool{false, true} {
+					t.Run(fmt.Sprintf("readonly=%v/%s/%s/dry=%v", readOnly, tool, strings.ReplaceAll(payload, "/", "_"), dry), func(t *testing.T) {
+						args := map[string]any{"arg0": payload, "query": "extra=" + payload, "dry_run": dry}
+						direct, directSent := call(t, tool, args)
+						asText, err := json.Marshal(args)
+						if err != nil {
+							t.Fatal(err)
+						}
+						// Some models send the arguments as a JSON string.
+						for form, arguments := range map[string]any{"object": args, "string": string(asText)} {
+							shown, sent := call(t, "testsvc_show", map[string]any{"tool": tool, "arguments": arguments})
+							if sent != directSent {
+								t.Errorf("%s: show sent\n%s\nthe read tool sent\n%s", form, sent, directSent)
+							}
+							if got, want := resultText(t, shown), resultText(t, direct); got != want {
+								t.Errorf("%s: show returned\n%s\nthe read tool returned\n%s", form, got, want)
+							}
+							if dry != (sent == "") {
+								t.Errorf("%s: dry=%v but sent %q", form, dry, sent)
+							}
+							// A pipeline takes no extra query.
+							if !dry && (!strings.Contains(sent, "body="+payload) || tool == "testsvc_find" && !strings.Contains(sent, "extra="+payload)) {
+								t.Errorf("%s: arguments should arrive as typed: %s", form, sent)
+							}
+						}
+					})
+				}
+			}
+		}
+		// The show tool's own errors repeat the caller's text, not its value.
+		for _, args := range []any{
+			map[string]any{"tool": "{secret.tok}{env." + sentinelEnvName + "}@" + file},
+			map[string]any{"tool": "testsvc_get", "arguments": map[string]any{"path": "/{secret.tok}"}},
+			map[string]any{"tool": "testsvc_find", "arguments": "@" + file},
+		} {
+			if res, sent := call(t, "testsvc_show", args); !res.IsError || sent != "" {
+				t.Errorf("%v: isError=%v sent=%q, want a refusal", args, res.IsError, sent)
+			}
+		}
+		assertNoSentinel(t, "stderr", stderr.String())
+	}
+}
+
+// TestShowAndPreviewErrorsKeepSecretsOut proves both app tools redact like the
+// tools behind them when a manifest secret is in the failing request: a network
+// error, a server that echoes the secret in its answer, and a deny refusal.
+func TestShowAndPreviewErrorsKeepSecretsOut(t *testing.T) {
+	plantSentinels(t)
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = fmt.Fprintf(w, `{"error":"no access for %s"}`, r.URL.RawQuery+r.URL.EscapedPath())
+	}))
+	defer echo.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	gone := closed.URL
+	closed.Close() // nothing listens here any more
+
+	for _, tt := range []struct {
+		name, base, class string
+		deny              bool
+	}{
+		{"network", gone, "network", false},
+		{"echoed by the server", echo.URL, "http", false},
+		{"denied", echo.URL, "denied", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			loaded := sentinelLoaded(tt.base)
+			svc := loaded.Services["testsvc"]
+			svc.Commands["q"] = manifest.Command{Method: "GET", Path: "/locked/{secret.tok}", Query: "key={secret.tok}"}
+			svc.Commands["steps"] = manifest.Command{Steps: []manifest.Step{{ID: "s", Path: "/locked/{secret.tok}", Query: "key={secret.tok}"}}}
+			svc.Commands["wipe"] = manifest.Command{Method: "DELETE", Path: "/locked/{secret.tok}"}
+			if tt.deny {
+				svc.Deny = []manifest.DenyRule{{Methods: []string{"GET"}, Paths: []string{"/locked/**"}, Reason: "kept"}}
+			}
+			spans := tracetest.NewSpanRecorder()
+			tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test")
+			stderr := &syncBuffer{}
+			session := connectClientServer(t, mcpserver.BuildServer(loaded, loaded.Config, "v0", tracer, stderr, mcpserver.Options{}))
+			call := func(name string, args map[string]any) (*mcp.CallToolResult, string) {
+				res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out := resultText(t, res)
+				assertNoSentinel(t, name, out)
+				return res, out
+			}
+			for _, tool := range []string{"testsvc_q", "testsvc_steps"} {
+				_, direct := call(tool, map[string]any{})
+				res, out := call("testsvc_show", map[string]any{"tool": tool})
+				if out != direct {
+					t.Errorf("show returned\n%s\nthe read tool returned\n%s", out, direct)
+				}
+				if !res.IsError || !strings.Contains(out, `"class":"`+tt.class+`"`) || !strings.Contains(out, "<redacted>") {
+					t.Errorf("%s: want a redacted %s error, got %s", tool, tt.class, out)
+				}
+			}
+			// A preview whose read-back fails still answers, and says why.
+			if res, out := call("testsvc_preview", map[string]any{"tool": "testsvc_wipe", "arguments": map[string]any{}}); res.IsError || !strings.Contains(out, "<redacted>") {
+				t.Errorf("want a preview with the secret redacted, got %s", out)
+			}
+			assertNoSentinel(t, "stderr", stderr.String())
+			if len(spans.Ended()) == 0 {
+				t.Fatal("no spans recorded")
+			}
+			for _, s := range spans.Ended() {
+				assertNoSentinel(t, "span", fmt.Sprintf("%v %v %v", s.Status(), s.Attributes(), s.Events()))
 			}
 		})
 	}

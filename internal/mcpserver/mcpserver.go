@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -31,7 +32,7 @@ import (
 
 // resultResourceURI is the URI of the single universal result View resource,
 // registered once on the server (not per service/command) and linked from
-// every read tool's _meta.ui.resourceUri — the MCP Apps convention. A host
+// every show tool's _meta.ui.resourceUri — the MCP Apps convention. A host
 // that understands MCP Apps renders this resource and feeds it the tool's
 // CallToolResult (StructuredContent + the original input) via the ext-apps
 // bridge; a host that doesn't falls back to the tool's TextContent.
@@ -156,12 +157,16 @@ func buildSchema(c *command.Command, transport string) json.RawMessage {
 
 // registerResultResource adds the single ui://anyctl/result resource: the
 // built-in universal table/record/tree View, embedded once and served to
-// every read tool that links to it via _meta.ui.resourceUri. The HTML is read
+// every show tool, which link to it via _meta.ui.resourceUri. The HTML is read
 // once here (server-build time), per the ANYCTL_VIEWS_DIR dev-loop contract
 // (mirrors ANYCTL_CONFIG_DIR) — a server rebuilt with that env var set always
 // picks up the latest build on disk without a Go rebuild.
-func registerResultResource(srv *mcp.Server) {
+//
+// imageHosts are the only outside addresses the View may load from. Without any
+// it declares none, and hosts block them all.
+func registerResultResource(srv *mcp.Server, imageHosts []string) {
 	html := string(views.ResultHTML())
+	meta := imageMeta(imageHosts)
 	srv.AddResource(
 		&mcp.Resource{
 			Name:        fmt.Sprintf("%s result", brand.FederationName),
@@ -169,26 +174,50 @@ func registerResultResource(srv *mcp.Server) {
 			Description: fmt.Sprintf("Universal adaptive table/record/tree View for %s read-tool results.", brand.FederationName),
 			URI:         resultResourceURI,
 			MIMEType:    views.ResultMIMEType,
+			Meta:        meta,
 		},
 		func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			return &mcp.ReadResourceResult{
 				Contents: []*mcp.ResourceContents{
-					{URI: req.Params.URI, MIMEType: views.ResultMIMEType, Text: html},
+					{URI: req.Params.URI, MIMEType: views.ResultMIMEType, Text: html, Meta: meta},
 				},
 			}, nil
 		},
 	)
 }
 
-// uiMeta returns the MCP Apps _meta.ui block linking a tool to the universal
-// result View, or nil for a write tool. Per the Phase 1+2 contract only READ
-// tools link to the View — the write-confirmation View is a separate later
-// PR.
-func uiMeta(write bool) mcp.Meta {
-	if write {
+// imageMeta is the _meta.ui.csp block that lets the View load pictures from
+// hosts, or nil when there are none.
+func imageMeta(hosts []string) mcp.Meta {
+	if len(hosts) == 0 {
 		return nil
 	}
-	return mcp.Meta{"ui": map[string]any{"resourceUri": resultResourceURI}}
+	origins := make([]string, len(hosts))
+	for i, host := range hosts {
+		origins[i] = "https://" + host
+	}
+	return mcp.Meta{"ui": map[string]any{"csp": map[string]any{"resourceDomains": origins}}}
+}
+
+// imageHosts collects the hosts of every registered service that shows
+// pictures. They share one View, so they share its list; each result still
+// names only its own service's hosts, and the View loads no others.
+func imageHosts(loaded *manifest.Loaded, opts Options) []string {
+	var hosts []string
+	for _, selector := range loaded.CanonicalNames() {
+		svc := loaded.Services[selector]
+		if !opts.allowed(loaded, selector, svc) {
+			continue
+		}
+		for _, c := range command.FromManifest(svc) {
+			if c.UI.Image != "" && !c.MCPIgnore && onlyReads(c) {
+				hosts = append(hosts, svc.ImageHosts...)
+				break
+			}
+		}
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
 }
 
 // toolName returns the MCP tool name for a tool-name prefix + command pair. The
@@ -351,7 +380,7 @@ func BuildServer(
 		version = "dev"
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: brand.FederationName, Version: version}, nil)
-	registerResultResource(srv)
+	registerResultResource(srv, imageHosts(loaded, opts))
 	registerConfirmResource(srv)
 
 	// registered tracks every tool name added so far, so a generic verb never
@@ -374,6 +403,7 @@ func BuildServer(
 		// this selector mechanism existed.
 		prefix := selectorToolPrefix(selector)
 		drilldowns := make(drilldownTools)
+		shows := make(showTools)
 		writes := make(writeTools)
 		// The preview tool of this service, unless a command or an earlier tool
 		// has its name.
@@ -415,19 +445,17 @@ func BuildServer(
 				InputSchema: buildSchema(c, svc.Transport),
 				Annotations: buildAnnotations(svc.Name, id, c),
 			}
-			if m := uiMeta(c.Write); m != nil {
-				tool.Meta = m
+			handler := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return handleCall(ctx, req, capturedSvc, capturedCmd, drilldowns, cfg, tracer, stderr)
 			}
 
-			srv.AddTool(
-				tool,
-				func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-					return handleCall(ctx, req, capturedSvc, capturedCmd, drilldowns, cfg, tracer, stderr)
-				},
-			)
+			srv.AddTool(tool, handler)
 			registered[capturedName] = true
 			if previewable {
 				writes[capturedName] = writeTool{command: c, schema: tool.InputSchema}
+			}
+			if onlyReads(c) {
+				shows[capturedName] = handler
 			}
 			// A row click must never mutate, and has only one field to pass.
 			// Write is no guide for a pipeline: one without a command-level
@@ -445,6 +473,9 @@ func BuildServer(
 		// writes is empty under ReadOnly, so there is no preview tool either.
 		if previewName != "" && len(writes) > 0 {
 			registerPreviewTool(srv, svc, previewName, writes, cfg, tracer, registered)
+		}
+		if _, taken := cmds["show"]; !taken {
+			registerShowTool(srv, svc, toolName(prefix, "show"), shows, registered)
 		}
 	}
 
@@ -510,10 +541,6 @@ func registerVerbTools(
 			InputSchema: verbSchema(verb, example),
 			Annotations: buildAnnotations(svc.Name, verb, stub),
 		}
-		if m := uiMeta(write); m != nil {
-			tool.Meta = m
-		}
-
 		srv.AddTool(
 			tool,
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -828,7 +855,7 @@ func buildStructuredContent(svc *manifest.Service, c *command.Command, body []by
 			Service: svc.Name,
 			Command: c.ID,
 			Title:   toolTitle(svc.Name, c.ID, c.Help),
-			UI:      uiHints(c.UI, drilldowns),
+			UI:      uiHints(c.UI, svc.ImageHosts, drilldowns),
 		},
 	}, nil
 }
@@ -848,10 +875,12 @@ type drilldownRef struct {
 }
 
 // wireUI is the ui: block as sent to the View: the manifest's hints with
-// drilldown resolved. The outer Drilldown shadows the embedded one in JSON.
+// drilldown resolved, and the hosts its pictures may come from. The outer
+// Drilldown shadows the embedded one in JSON.
 type wireUI struct {
 	manifest.UI
-	Drilldown *drilldownRef `json:"drilldown,omitempty"`
+	Drilldown  *drilldownRef `json:"drilldown,omitempty"`
+	ImageHosts []string      `json:"image_hosts,omitempty"`
 }
 
 // uiHints converts a manifest ui: block into the value that goes into
@@ -859,13 +888,16 @@ type wireUI struct {
 // zero value — including every generic-verb tool, which has no manifest
 // command at all), otherwise the hints. A drilldown the View could not call is
 // left out, so rows are simply not clickable.
-func uiHints(ui manifest.UI, drilldowns drilldownTools) any {
+func uiHints(ui manifest.UI, imageHosts []string, drilldowns drilldownTools) any {
 	if ui.IsZero() {
 		return nil
 	}
 	wire := wireUI{UI: ui}
 	if tool, ok := drilldowns[ui.Drilldown]; ok {
 		wire.Drilldown = &drilldownRef{Tool: tool, Arg: "arg0", Field: ui.DrilldownBy}
+	}
+	if ui.Image != "" {
+		wire.ImageHosts = imageHosts
 	}
 	return wire
 }

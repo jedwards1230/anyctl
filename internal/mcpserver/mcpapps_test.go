@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -41,47 +42,120 @@ func toolMetaResourceURI(t *testing.T, meta mcp.Meta) (string, bool) {
 	return uri, ok
 }
 
-// TestUIMetaOnReadAndWriteTools proves the MCP Apps wiring contract: every
-// read tool (named command and the generic GET verb) carries
-// _meta.ui.resourceUri == ui://anyctl/result, and no write tool (named POST
-// command or any generic write verb) carries it.
-func TestUIMetaOnReadAndWriteTools(t *testing.T) {
-	loaded := filterLoaded() // svc_a: read "read" (GET /r); svc_b: write "create" (POST /c)
-	tracer := noop.NewTracerProvider().Tracer("test")
-	srv := mcpserver.BuildServer(loaded, loaded.Config, "v0", tracer, nil, mcpserver.Options{})
+func buildSession(t *testing.T, opts mcpserver.Options, services ...*manifest.Service) *mcp.ClientSession {
+	t.Helper()
+	loaded := &manifest.Loaded{Services: map[string]*manifest.Service{}}
+	for _, svc := range services {
+		loaded.Services[svc.Name] = svc
+	}
+	return connectClientServer(t, mcpserver.BuildServer(loaded, loaded.Config, "v0", noop.NewTracerProvider().Tracer("test"), nil, opts))
+}
 
-	session := connectClientServer(t, srv)
-	tools := map[string]*mcp.Tool{}
-	for tool, err := range session.Tools(context.Background(), nil) {
+// showService has one command of every kind the show tool must tell apart.
+func showService(baseURL string) *manifest.Service {
+	return &manifest.Service{
+		Name: "store", BaseURL: baseURL,
+		Commands: map[string]manifest.Command{
+			"items":  {Help: "list items", Method: "GET", Path: "/items", UI: manifest.UI{Columns: []string{"name"}}},
+			"item":   {Method: "GET", Path: "/items/{arg0}"},
+			"add":    {Method: "POST", Path: "/items"},
+			"hidden": {Method: "GET", Path: "/hidden", MCPIgnore: true},
+			"both":   {Steps: []manifest.Step{{ID: "a", Method: "GET", Path: "/items"}}},
+			"sneaky": {Steps: []manifest.Step{{ID: "a", Method: "GET", Path: "/items", OnError: &manifest.Step{ID: "b", Method: "POST", Path: "/items"}}}},
+		},
+	}
+}
+
+// TestOnlyShowAndPreviewToolsOpenAnApp: a host opens the linked View on every
+// call, so a tool the model uses for its own work must carry no link.
+func TestOnlyShowAndPreviewToolsOpenAnApp(t *testing.T) {
+	for _, opts := range []mcpserver.Options{{}, {ReadOnly: true}} {
+		session := buildSession(t, opts, showService("http://127.0.0.1:1"),
+			&manifest.Service{Name: "bare", BaseURL: "http://127.0.0.1:1"},
+			&manifest.Service{Name: "taken", BaseURL: "http://127.0.0.1:1", Commands: map[string]manifest.Command{"show": {Method: "GET", Path: "/show"}}})
+		linked := map[string]string{}
+		for tool, err := range session.Tools(context.Background(), nil) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			uri, ok := toolMetaResourceURI(t, tool.Meta)
+			if !ok {
+				continue
+			}
+			linked[tool.Name] = uri
+			if !tool.Annotations.ReadOnlyHint {
+				t.Errorf("%s only reads and must be marked read-only", tool.Name)
+			}
+			schema, _ := json.Marshal(tool.InputSchema)
+			// No generic get: whoever may show could then read any path.
+			if want := `"enum":["store_both","store_item","store_items"]`; tool.Name == "store_show" && !strings.Contains(string(schema), want) {
+				t.Errorf("%s schema = %s, want %s", tool.Name, schema, want)
+			}
+		}
+		want := map[string]string{"store_show": resultResourceURI}
+		if !opts.ReadOnly {
+			// Previewing a write is asked for by name too.
+			for _, svc := range []string{"store", "bare", "taken"} {
+				want[svc+"_preview"] = "ui://anyctl/confirm"
+			}
+		}
+		if !maps.Equal(linked, want) {
+			t.Errorf("tools that open an app (%+v) = %v, want %v", opts, linked, want)
+		}
+	}
+}
+
+func TestShowReturnsTheReadToolsResult(t *testing.T) {
+	var paths []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`[{"id":7,"name":"Blue mug"}]`))
+	}))
+	defer api.Close()
+	session := buildSession(t, mcpserver.Options{}, showService(api.URL))
+	call := func(tool string, args any) *mcp.CallToolResult {
+		t.Helper()
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
 		if err != nil {
-			t.Fatalf("Tools iteration: %v", err)
+			t.Fatalf("CallTool %s: %v", tool, err)
 		}
-		tools[tool.Name] = tool
+		return res
+	}
+	text := func(res *mcp.CallToolResult) string {
+		b, err := json.Marshal([]any{res.Content, res.StructuredContent, res.IsError})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
 
-	readTools := []string{"svc_a_read", "svc_a_get"}
-	for _, name := range readTools {
-		tool, ok := tools[name]
-		if !ok {
-			t.Fatalf("expected tool %q not found", name)
+	for _, c := range []struct {
+		tool string
+		args any
+	}{
+		{"store_items", nil},
+		{"store_items", map[string]any{"filter": ".[0].name"}},
+		{"store_item", map[string]any{"arg0": "7"}},
+		{"store_item", `{"arg0":"7"}`}, // the object as text
+	} {
+		direct := c.args
+		if s, ok := c.args.(string); ok {
+			direct = json.RawMessage(s)
 		}
-		uri, ok := toolMetaResourceURI(t, tool.Meta)
-		if !ok || uri != resultResourceURI {
-			t.Errorf("%s: _meta.ui.resourceUri = %q (ok=%v), want %q", name, uri, ok, resultResourceURI)
+		want := text(call(c.tool, direct))
+		if got := text(call("store_show", map[string]any{"tool": c.tool, "arguments": c.args})); got != want {
+			t.Errorf("show %s %v = %s, want the tool's own result %s", c.tool, c.args, got, want)
 		}
 	}
 
-	writeTools := []string{"svc_b_create", "svc_a_post", "svc_a_put", "svc_a_patch", "svc_a_delete", "svc_b_post"}
-	for _, name := range writeTools {
-		tool, ok := tools[name]
-		if !ok {
-			// Not every write verb necessarily exists for every service in this
-			// fixture; skip names that weren't registered.
-			continue
+	paths = nil
+	for _, tool := range []string{"store_add", "store_get", "store_post", "store_hidden", "store_sneaky", "store_show", "other_items", ""} {
+		if res := call("store_show", map[string]any{"tool": tool, "arguments": map[string]any{"path": "/items"}}); !res.IsError {
+			t.Errorf("show ran %q", tool)
 		}
-		if uri, ok := toolMetaResourceURI(t, tool.Meta); ok {
-			t.Errorf("%s: write tool must not carry _meta.ui.resourceUri, got %q", name, uri)
-		}
+	}
+	if len(paths) != 0 {
+		t.Errorf("refused tools reached the service: %q", paths)
 	}
 }
 
@@ -567,6 +641,22 @@ func TestUIHintsWireForm(t *testing.T) {
 			manifest.UI{Rows: "items", Summary: &manifest.UISummary{By: "kind", Sum: "cost"}},
 			`{"rows":"items","summary":{"by":"kind","sum":"cost"}}`,
 		},
+		{
+			"grid carries the hosts its pictures may come from",
+			manifest.UI{View: "grid", Image: "poster", DimUnless: "has_file"},
+			`{"view":"grid","image":"poster","dim_unless":"has_file","image_hosts":["images.example.com"]}`,
+		},
+		{
+			"capacity",
+			manifest.UI{View: "capacity", Total: "size", Free: "free", WarnAbove: new(float64(90))},
+			`{"view":"capacity","total":"size","free":"free","warn_above":90}`,
+		},
+		{
+			"a threshold of 0 is not the default",
+			manifest.UI{View: "capacity", Total: "size", Free: "free", WarnAbove: new(float64(0))},
+			`{"view":"capacity","total":"size","free":"free","warn_above":0}`,
+		},
+		{"presence", manifest.UI{View: "presence", Online: "up", Since: "seen"}, `{"view":"presence","online":"up","since":"seen"}`},
 		{"summary alone counts as a hint", manifest.UI{Summary: &manifest.UISummary{}}, `{"summary":{}}`},
 	}
 	for _, tc := range cases {
@@ -578,7 +668,7 @@ func TestUIHintsWireForm(t *testing.T) {
 			t.Cleanup(ts.Close)
 			loaded := &manifest.Loaded{Services: map[string]*manifest.Service{
 				"svc": {
-					Name: "svc", BaseURL: ts.URL, Transport: "http",
+					Name: "svc", BaseURL: ts.URL, Transport: "http", ImageHosts: []string{"images.example.com"},
 					Commands: map[string]manifest.Command{
 						"list": {Method: "GET", Path: "/items", UI: tc.ui},
 						"item": {Method: "GET", Path: "/items/{arg0}"},
@@ -598,6 +688,61 @@ func TestUIHintsWireForm(t *testing.T) {
 			}
 			if got := decodeStructured(t, res.StructuredContent).Anyctl.UI; !reflect.DeepEqual(got, want) {
 				t.Errorf("anyctl.ui = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestResultResourceDeclaresImageHosts pins which outside hosts the shared
+// View may load from: those of the registered services that show pictures, once
+// each, as exact https origins. Without any, the resource declares nothing.
+func TestResultResourceDeclaresImageHosts(t *testing.T) {
+	grid := manifest.UI{View: "grid", Image: "poster"}
+	svc := func(name string, ui manifest.UI, ignored bool, hosts ...string) *manifest.Service {
+		return &manifest.Service{Name: name, BaseURL: "http://127.0.0.1:1", Transport: "http", ImageHosts: hosts, Commands: map[string]manifest.Command{
+			"list": {Method: "GET", Path: "/list", UI: ui, MCPIgnore: ignored},
+		}}
+	}
+	loaded := &manifest.Loaded{Services: map[string]*manifest.Service{
+		"films":  svc("films", grid, false, "b.example.com", "a.example.com"),
+		"books":  svc("books", grid, false, "b.example.com"),
+		"plain":  svc("plain", manifest.UI{}, false, "unused.example.com"),
+		"hidden": svc("hidden", grid, true, "hidden.example.com"),
+	}}
+	cases := []struct {
+		name     string
+		services []string
+		want     any
+	}{
+		{"every service", nil, []any{"https://a.example.com", "https://b.example.com"}},
+		{"only the served ones", []string{"books"}, []any{"https://b.example.com"}},
+		{"no pictures", []string{"plain", "hidden"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := mcpserver.BuildServer(loaded, loaded.Config, "v0", noop.NewTracerProvider().Tracer("test"), io.Discard, mcpserver.Options{Services: tc.services})
+			session := connectClientServer(t, srv)
+			read, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: resultResourceURI})
+			if err != nil {
+				t.Fatalf("ReadResource: %v", err)
+			}
+			metas := map[string]mcp.Meta{"resources/read": read.Contents[0].Meta}
+			for res, err := range session.Resources(context.Background(), nil) {
+				if err != nil {
+					t.Fatalf("Resources: %v", err)
+				}
+				if res.URI == resultResourceURI {
+					metas["resources/list"] = res.Meta
+				}
+			}
+			var want mcp.Meta
+			if tc.want != nil {
+				want = mcp.Meta{"ui": map[string]any{"csp": map[string]any{"resourceDomains": tc.want}}}
+			}
+			for where, got := range metas {
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: _meta = %v, want %v", where, got, want)
+				}
 			}
 		})
 	}

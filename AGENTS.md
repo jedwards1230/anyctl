@@ -159,8 +159,11 @@ the reference catalog.
 
 ## MCP Apps Views (result and confirm)
 
-Every read tool (`!Write`, incl. the generic `<svc>_get`) carries
-`_meta.ui.resourceUri = "ui://<FederationName>/result"` — one universal
+`<svc>_show` (`show.go`) runs one of the service's named read tools and is the only
+tool that carries `_meta.ui.resourceUri = "ui://<FederationName>/result"`: a host
+opens the linked View on every call, and models call read tools for their own work.
+Never link a read tool itself. It leaves out the generic `<svc>_get`, or a gateway
+that allows tools by name would hand out every path with it. The View is one universal
 table/record/tree HTML View registered ONCE (`internal/mcpserver.BuildServer`),
 zero per-service Go. The View is a single built HTML file
 (`internal/mcpserver/views/result.html`, built from the `views/` TS/Vite project
@@ -169,15 +172,19 @@ and committed so plain `go build` needs no npm) `//go:embed`'d, with
 populates `CallToolResult.StructuredContent` ADDITIVELY (the `TextContent`
 fallback is unchanged): `{"result": <jq-filtered value>, "<FederationName>":
 {"service","command","title","ui"}}` (the wrapper key is `brand.FederationName`).
-Write tools and dry-run get neither the link
-nor StructuredContent. An optional per-command `ui:` hint block (`manifest.UI`,
+Write tools and dry-run get no StructuredContent. An optional per-command `ui:`
+hint block (`manifest.UI`,
 sibling of `output:` — `view`/`columns`/`primary`/`badges`/`sort`/`drilldown`/
-`drilldown_by`/`rows`/`summary`) is DATA only (no HTML/URLs/secrets), so it stays
+`drilldown_by`/`rows`/`summary`, plus the fields of the `grid`/`capacity`/
+`presence` layouts) is DATA only (no HTML/URLs/secrets), so it stays
 portable; absent, the View auto-detects by shape. Hints describe the top-level
 value unless `rows` names a nested list. `drilldown` is a command id in the manifest; the server
 resolves it to `{tool, arg, field?}` (`uiHints`) and drops one the View can't call.
+`ui.image` pictures load only from the service's `image_hosts` (exact https hosts,
+default none): their union goes into the resource's `_meta.ui.csp.resourceDomains`, and
+the View checks each address against its own service's list (`ui.image_hosts`).
 
-Write tools have no View. Instead each service with one gets a read-only
+Write tools have no View either. Instead each service with one gets a read-only
 `<svc>_preview` tool (`preview.go`, not under `--read-only`, and a manifest command
 called `preview` wins), linked to `ui://<FederationName>/confirm`
 (`confirm.html`, same build). Its rules, all tested in `preview_test.go`: it sends
