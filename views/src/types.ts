@@ -22,7 +22,7 @@
  * malformed results must degrade gracefully, never throw.
  */
 
-export type ViewKind = "table" | "record" | "tree";
+export type ViewKind = "table" | "record" | "tree" | "grid" | "capacity" | "presence";
 
 export interface UiHints {
   view?: ViewKind;
@@ -37,6 +37,22 @@ export interface UiHints {
   rows?: string;
   /** Open the list grouped by one field, adding up another. */
   summary?: { by?: string; sum?: string };
+
+  /** grid: the field with a picture's address, and the hosts it may be on. */
+  image?: string;
+  image_hosts?: string[];
+  /** grid: rows where this field is false or empty are set back. */
+  dim_unless?: string;
+
+  /** capacity: numeric fields, either `free` or `used`, and a percentage. */
+  total?: string;
+  free?: string;
+  used?: string;
+  warn_above?: number;
+
+  /** presence: the field that says a row is online, and since when it isn't. */
+  online?: string;
+  since?: string;
 }
 
 /**

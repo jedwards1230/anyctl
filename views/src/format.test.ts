@@ -8,6 +8,7 @@ import {
   humanizeKey,
   isEmpty,
   orderKeys,
+  readableKeys,
   toneFor,
 } from "./format.ts";
 
@@ -158,4 +159,9 @@ test("orderKeys puts the name first, health next and ids last", () => {
 test("isEmpty keeps zero and false", () => {
   for (const v of [null, undefined, "", [], {}]) assert.equal(isEmpty(v), true);
   for (const v of [0, false, " ", [null], { a: null }]) assert.equal(isEmpty(v), false);
+});
+
+test("readableKeys leaves ids out unless nothing else is there", () => {
+  assert.deepEqual(readableKeys({ id: 7, name: "Blue mug", quality_profile_id: 7, shelfId: 2, valid: true, tag_id: { a: 1 } }), ["name", "valid", "tag_id"]);
+  assert.deepEqual(readableKeys({ id: 7, note: "" }), ["id", "note"]);
 });

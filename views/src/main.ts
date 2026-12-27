@@ -90,7 +90,7 @@ function makeHost(): RenderHost {
 function handleToolResult(result: CallToolResult): void {
   try {
     if (result.isError) {
-      renderErrorState(root, new Error(extractTextBlock(result) ?? "Tool call failed."));
+      renderErrorState(root, "This didn't work. Ask in the chat what went wrong.", extractTextBlock(result));
       return;
     }
 
@@ -122,7 +122,7 @@ function handleToolResult(result: CallToolResult): void {
       renderTextResult(root, text);
     }
   } catch (err) {
-    renderErrorState(root, err);
+    renderErrorState(root, "This result can't be shown.", err);
   }
 }
 
@@ -132,7 +132,7 @@ app.ontoolresult = (result) => {
 };
 
 app.ontoolcancelled = () => {
-  renderErrorState(root, new Error("Tool call was cancelled."));
+  renderErrorState(root, "This was stopped before it finished.");
 };
 
 app.onerror = (err) => {
@@ -155,6 +155,5 @@ app
     }
   })
   .catch((err: unknown) => {
-    console.error("anyctl view: failed to connect to host", err);
-    renderErrorState(root, err);
+    renderErrorState(root, "This view couldn't connect to the chat. Close it and open it again.", err);
   });

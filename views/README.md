@@ -79,6 +79,11 @@ needed while iterating on `views/`.
   grouped or as a table. Same rules as `format.ts`: names and values only, no DOM,
   covered by `src/summary.test.ts`.
 - `src/explore.ts` — draws that grouped list and the steps into it (group, row).
+- `src/layouts.ts` — the rules behind the layouts a manifest asks for by name (`grid`,
+  `capacity`, `presence`), including which picture addresses may load. No DOM, covered
+  by `src/layouts.test.ts`. `src/layout-views.ts` draws them.
+- `src/pages.ts` — what the list views share: pages that go back, lines, growing
+  lists, the page for one row, and the switch to the table.
 - `src/dom.ts` — small element helpers. Text goes in as text nodes only.
 - `src/render.ts` — host-agnostic shape-adaptive renderer (record / table /
   chips / tree). Builds DOM nodes, never HTML strings, so result data can't

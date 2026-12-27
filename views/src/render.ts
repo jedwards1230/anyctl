@@ -14,6 +14,9 @@
 
 import { button, el, labelled } from "./dom";
 import { renderExplorer } from "./explore";
+import { renderLayout } from "./layout-views";
+import { layoutFor, type Layout } from "./layouts";
+import type { ListParts } from "./pages";
 import {
   findProblems,
   formatValue,
@@ -23,6 +26,7 @@ import {
   isIdLikeKey,
   isPlainObject,
   orderKeys,
+  readableKeys,
   toneFor,
   type Problem,
   type Tone,
@@ -36,7 +40,6 @@ import {
   summarize,
   wrappedList,
   type Row,
-  type Summary,
 } from "./summary";
 import type { UiHints } from "./types";
 
@@ -97,7 +100,7 @@ export function renderResult(
       el("div", "lc-view", renderHeader(result, title, formatted), formatted),
     );
   } catch (err) {
-    renderErrorState(container, err);
+    renderErrorState(container, "This result can't be shown.", err);
   }
 }
 
@@ -113,15 +116,10 @@ export function renderTextResult(container: HTMLElement, text: string, title?: s
   container.replaceChildren(view);
 }
 
-export function renderErrorState(container: HTMLElement, err: unknown): void {
-  container.replaceChildren(
-    el(
-      "div",
-      "lc-error",
-      el("div", "", "Couldn't render this result."),
-      el("pre", "", err instanceof Error ? err.message : String(err)),
-    ),
-  );
+/** One plain sentence. The cause is in the text result and the log. */
+export function renderErrorState(container: HTMLElement, sentence: string, cause?: unknown): void {
+  if (cause !== undefined) console.error(`anyctl view: ${sentence}`, cause);
+  container.replaceChildren(el("div", "lc-error", sentence));
 }
 
 /**
@@ -195,12 +193,9 @@ function renderRootRecord(obj: Row, hints: UiHints | undefined, host: RenderHost
   const list = wrappedList(obj);
   if (list) {
     const listHints = hintsBelow(hints, list.key);
-    const summary = summarize(list.rows, listHints);
     // {page, total, rows: [...]} is about its rows: they lead, the rest follows.
-    if (summary?.open) {
-      wrap.append(
-        renderGrouped(list.rows, summary, listHints, host, 0, declaredTotal(list.rest, list.rows)),
-      );
+    if (layoutFor(list.rows, listHints) || summarize(list.rows, listHints)?.open) {
+      wrap.append(renderList(list.rows, listHints, host, 0, declaredTotal(list.rest, list.rows)));
       const rest = Object.entries(list.rest).filter(([, value]) => !isEmpty(value));
       if (rest.length > 0) wrap.append(renderRest(rest));
       return wrap;
@@ -264,8 +259,9 @@ function renderRecord(
   host: RenderHost,
   depth: number,
 ): HTMLElement {
-  const present = Object.keys(obj).filter((k) => !isEmpty(obj[k]));
-  const empty = Object.keys(obj).filter((k) => isEmpty(obj[k]));
+  const keys = readableKeys(obj);
+  const present = keys.filter((k) => !isEmpty(obj[k]));
+  const empty = keys.filter((k) => isEmpty(obj[k]));
   const primary = pickPrimary(present, hints?.rows ? undefined : hints);
 
   const root = el("div", "lc-record");
@@ -334,30 +330,56 @@ function renderList(
   hints: UiHints | undefined,
   host: RenderHost,
   depth: number,
+  declared?: number,
 ): HTMLElement {
+  const layout = layoutFor(rows, hints);
+  if (layout) return renderAsLayout(layout, rows, hints!, host, depth, declared);
   // Deep down there is no room for more than a table, unless the manifest
   // points at this very list.
   const summary = depth <= 1 || hints ? summarize(rows, hints) : undefined;
   if (!summary) return renderTable(rows, hints, host, depth);
-  return renderGrouped(rows, summary, hints, host, depth);
+  return renderExplorer(rows, summary, {
+    ...listParts(hints, host, depth, declared),
+    table: (toSummary) => renderTable(rows, hints, host, depth, { measure: summary.sum, toView: toSummary }),
+  });
 }
 
-function renderGrouped(
+function renderAsLayout(
+  layout: Layout,
   rows: Row[],
-  summary: Summary,
+  hints: UiHints,
+  host: RenderHost,
+  depth: number,
+  declared: number | undefined,
+): HTMLElement {
+  const primary = pickPrimary(unionKeys(rows), hints);
+  // The hinted columns stand beside what the layout shows. The table has only them.
+  const { columns, dim_unless, total, free, used, online, since } = hints;
+  const own = [primary, online, since, total, free, used, dim_unless, ...(columns ?? [])];
+  const tableHints: UiHints = columns
+    ? { ...hints, columns: [...new Set(own.filter((key) => key !== undefined))] }
+    : hints;
+  const sortBy = hints.sort?.by;
+  const sorted = sortBy === undefined ? rows : sortRows(rows, sortBy, hints.sort?.dir);
+  return renderLayout(layout, sorted, primary, hints, {
+    ...listParts(hints, host, depth, declared),
+    table: (toView) => renderTable(rows, tableHints, host, depth, { measure: undefined, toView }),
+  });
+}
+
+function listParts(
   hints: UiHints | undefined,
   host: RenderHost,
   depth: number,
-  declared?: number,
-): HTMLElement {
-  return renderExplorer(rows, summary, {
+  declared: number | undefined,
+): Omit<ListParts, "table"> {
+  return {
     declaredTotal: declared,
     drillField: hints?.drilldown?.field,
-    table: (toSummary) => renderTable(rows, hints, host, depth, { measure: summary.sum, toSummary }),
     record: (row) => renderRecord(row, undefined, host, depth + 1),
     drill: (row) => drillLoader(row, hints, host),
     ask: host.ask,
-  });
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -407,6 +429,15 @@ function compareValues(a: unknown, b: unknown): number {
   return collator.compare(cellText(a), cellText(b));
 }
 
+function sortRows(rows: Row[], by: string, dir: "asc" | "desc" | undefined): Row[] {
+  const sign = dir === "desc" ? -1 : 1;
+  return [...rows].sort((a, b) => {
+    // Empty cells stay last in both directions.
+    const gap = Number(isEmpty(a[by])) - Number(isEmpty(b[by]));
+    return gap !== 0 ? gap : compareValues(a[by], b[by]) * sign;
+  });
+}
+
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return "";
   return typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -417,7 +448,7 @@ function renderTable(
   hints: UiHints | undefined,
   host: RenderHost,
   depth: number,
-  grouped?: { measure: string | undefined; toSummary: HTMLElement },
+  grouped?: { measure: string | undefined; toView: HTMLElement },
 ): HTMLElement {
   const { columns: initial, hidden, primary } = pickColumns(rows, hints);
   const all = [...new Set([...initial, ...unionKeys(rows)])];
@@ -449,7 +480,7 @@ function renderTable(
     toolbar.append(count);
   }
   if (toolbar.childElementCount > 0 && all.length >= PICKER_MIN_COLUMNS) toolbar.append(columnsButton());
-  if (grouped) toolbar.append(grouped.toSummary);
+  if (grouped) toolbar.append(grouped.toView);
   if (toolbar.childElementCount > 0) root.append(toolbar);
 
   const tbody = el("tbody");
@@ -547,14 +578,7 @@ function renderTable(
 
   function visibleRows(): Row[] {
     const shown = filterText ? rows.filter((row) => searchText(row).includes(filterText)) : rows;
-    if (sortBy === undefined) return shown;
-    const col = sortBy;
-    const dir = sortDir === "desc" ? -1 : 1;
-    return [...shown].sort((a, b) => {
-      // Empty cells stay last in both directions.
-      const gap = Number(isEmpty(a[col])) - Number(isEmpty(b[col]));
-      return gap !== 0 ? gap : compareValues(a[col], b[col]) * dir;
-    });
+    return sortBy === undefined ? shown : sortRows(shown, sortBy, sortDir);
   }
 
   function renderRows(): void {
@@ -615,7 +639,10 @@ function drillLoader(
   return async () => {
     // Tool arguments are declared as strings, whatever type the field has.
     const outcome = await host.callTool(drilldown.tool, { [drilldown.arg]: String(value) });
-    if (!outcome.ok) throw new Error(outcome.errorMessage ?? "Drilldown failed.");
+    if (!outcome.ok) {
+      console.error("anyctl view: loading a row's details failed:", outcome.errorMessage);
+      throw new Error("The details couldn't be loaded.");
+    }
     return renderBody(outcome.value, undefined, host);
   };
 }

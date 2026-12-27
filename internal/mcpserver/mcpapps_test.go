@@ -641,6 +641,22 @@ func TestUIHintsWireForm(t *testing.T) {
 			manifest.UI{Rows: "items", Summary: &manifest.UISummary{By: "kind", Sum: "cost"}},
 			`{"rows":"items","summary":{"by":"kind","sum":"cost"}}`,
 		},
+		{
+			"grid carries the hosts its pictures may come from",
+			manifest.UI{View: "grid", Image: "poster", DimUnless: "has_file"},
+			`{"view":"grid","image":"poster","dim_unless":"has_file","image_hosts":["images.example.com"]}`,
+		},
+		{
+			"capacity",
+			manifest.UI{View: "capacity", Total: "size", Free: "free", WarnAbove: new(float64(90))},
+			`{"view":"capacity","total":"size","free":"free","warn_above":90}`,
+		},
+		{
+			"a threshold of 0 is not the default",
+			manifest.UI{View: "capacity", Total: "size", Free: "free", WarnAbove: new(float64(0))},
+			`{"view":"capacity","total":"size","free":"free","warn_above":0}`,
+		},
+		{"presence", manifest.UI{View: "presence", Online: "up", Since: "seen"}, `{"view":"presence","online":"up","since":"seen"}`},
 		{"summary alone counts as a hint", manifest.UI{Summary: &manifest.UISummary{}}, `{"summary":{}}`},
 	}
 	for _, tc := range cases {
@@ -652,7 +668,7 @@ func TestUIHintsWireForm(t *testing.T) {
 			t.Cleanup(ts.Close)
 			loaded := &manifest.Loaded{Services: map[string]*manifest.Service{
 				"svc": {
-					Name: "svc", BaseURL: ts.URL, Transport: "http",
+					Name: "svc", BaseURL: ts.URL, Transport: "http", ImageHosts: []string{"images.example.com"},
 					Commands: map[string]manifest.Command{
 						"list": {Method: "GET", Path: "/items", UI: tc.ui},
 						"item": {Method: "GET", Path: "/items/{arg0}"},
@@ -672,6 +688,61 @@ func TestUIHintsWireForm(t *testing.T) {
 			}
 			if got := decodeStructured(t, res.StructuredContent).Anyctl.UI; !reflect.DeepEqual(got, want) {
 				t.Errorf("anyctl.ui = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestResultResourceDeclaresImageHosts pins which outside hosts the shared
+// View may load from: those of the registered services that show pictures, once
+// each, as exact https origins. Without any, the resource declares nothing.
+func TestResultResourceDeclaresImageHosts(t *testing.T) {
+	grid := manifest.UI{View: "grid", Image: "poster"}
+	svc := func(name string, ui manifest.UI, ignored bool, hosts ...string) *manifest.Service {
+		return &manifest.Service{Name: name, BaseURL: "http://127.0.0.1:1", Transport: "http", ImageHosts: hosts, Commands: map[string]manifest.Command{
+			"list": {Method: "GET", Path: "/list", UI: ui, MCPIgnore: ignored},
+		}}
+	}
+	loaded := &manifest.Loaded{Services: map[string]*manifest.Service{
+		"films":  svc("films", grid, false, "b.example.com", "a.example.com"),
+		"books":  svc("books", grid, false, "b.example.com"),
+		"plain":  svc("plain", manifest.UI{}, false, "unused.example.com"),
+		"hidden": svc("hidden", grid, true, "hidden.example.com"),
+	}}
+	cases := []struct {
+		name     string
+		services []string
+		want     any
+	}{
+		{"every service", nil, []any{"https://a.example.com", "https://b.example.com"}},
+		{"only the served ones", []string{"books"}, []any{"https://b.example.com"}},
+		{"no pictures", []string{"plain", "hidden"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := mcpserver.BuildServer(loaded, loaded.Config, "v0", noop.NewTracerProvider().Tracer("test"), io.Discard, mcpserver.Options{Services: tc.services})
+			session := connectClientServer(t, srv)
+			read, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: resultResourceURI})
+			if err != nil {
+				t.Fatalf("ReadResource: %v", err)
+			}
+			metas := map[string]mcp.Meta{"resources/read": read.Contents[0].Meta}
+			for res, err := range session.Resources(context.Background(), nil) {
+				if err != nil {
+					t.Fatalf("Resources: %v", err)
+				}
+				if res.URI == resultResourceURI {
+					metas["resources/list"] = res.Meta
+				}
+			}
+			var want mcp.Meta
+			if tc.want != nil {
+				want = mcp.Meta{"ui": map[string]any{"csp": map[string]any{"resourceDomains": tc.want}}}
+			}
+			for where, got := range metas {
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: _meta = %v, want %v", where, got, want)
+				}
 			}
 		})
 	}

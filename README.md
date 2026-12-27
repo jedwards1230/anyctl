@@ -300,12 +300,13 @@ them for its own work. It is read-only, runs only this service's named read comm
 called `show`. In a gateway that allows tools by name, `<svc>_show` gives access to all
 of the service's named read commands.
 
-The View needs no configuration: the result's shape picks the layout (fields,
-sections, tables, chips), and field names and values pick labels, units, dates and health colors. A long list of repeating rows (a log,
-a usage report) opens grouped, with a total per group that opens its rows; a list of
-named things opens as a table with a filter, sorting and a column picker. Each has a
-button for the other when the rows can be grouped. Totals cover the rows in the
-result, and the View says so when the result reports more.
+The View needs no configuration: the result's shape picks the layout (fields, sections,
+tables, chips), and field names and values pick labels, units, dates and health colors.
+A long list of repeating rows (a log, a usage report) opens grouped, with a total per
+group that opens its rows; a list of named things opens as a table with a filter,
+sorting and a column picker. Each has a button for the other when the rows can be
+grouped. Totals cover the rows in the result, and the View says so when the result
+reports more. A row's details leave out its ids, which the JSON button still shows.
 
 A command can adjust that with an optional `ui:` hint block: `view`, `columns`,
 `primary`, `badges`, `sort`, and the hints below.
@@ -324,6 +325,45 @@ commands:
     path: /usage            # -> {"total": 40, "rows": [{"team": "a", "cost": 1.2}, ...]}
     ui: { rows: rows, summary: { by: team, sum: cost } }
 ```
+
+`view` forces `table`, `record` or `tree`, or asks for one of three layouts for a list
+that need to know which fields to use:
+
+| Layout | Shows | Hints |
+|---|---|---|
+| `view: grid` | A picture per row, with its name | `image: <field>`, the picture's https address (required). `dim_unless: <field>` sets back and counts the rows where that field is false, 0 or empty. |
+| `view: capacity` | How full each row is, problems and nearly full ones first | `total: <field>` and either `free: <field>` or `used: <field>`, numbers in the same unit. `warn_above: <percent>` (default 80). |
+| `view: presence` | Which rows are online, the ones that aren't first | `online: <field>`, true/false or a status word (required). `since: <field>`, when an offline row was last seen. |
+
+In all three, `primary` names the row, `columns` adds fields next to it, `sort` sets the
+order, a row opens all its fields, and a button shows the plain table. A result without
+the named fields (from a caller's own `filter`) falls back to its shape.
+
+```yaml
+image_hosts: [images.example.com]   # hosts ui.image may load from; default none
+commands:
+  films:
+    method: GET
+    path: /films
+    ui: { view: grid, image: poster, primary: title, columns: [year], dim_unless: has_file }
+  pools:
+    method: GET
+    path: /pools
+    ui: { view: capacity, total: size_gb, free: free_gb }
+  devices:
+    method: GET
+    path: /devices
+    ui: { view: presence, online: online, since: last_seen, columns: [os] }
+```
+
+A picture is loaded only over https from a host in the service's `image_hosts`: exact
+names, no wildcards or ports. Others get a placeholder, and the browser console names
+the missing host. All services share one View, so it declares every listed host to the MCP host, but
+each result loads only from its own service's. Whoever runs a listed host sees the
+viewer's IP address and which pictures are opened.
+
+anyctl versions before a hint or `view` value reject a manifest that has it, so update
+every host before a catalog uses it.
 
 ### Preview a write
 
