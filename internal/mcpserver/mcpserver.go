@@ -343,6 +343,7 @@ func BuildServer(
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: brand.FederationName, Version: version}, nil)
 	registerResultResource(srv)
+	registerConfirmResource(srv)
 
 	// registered tracks every tool name added so far, so a generic verb never
 	// double-registers (it also lets verb registration defer to a same-named
@@ -364,6 +365,7 @@ func BuildServer(
 		// this selector mechanism existed.
 		prefix := selectorToolPrefix(selector)
 		drilldowns := make(drilldownTools)
+		writes := make(writeTools)
 
 		for _, id := range command.SortedIDs(cmds) {
 			c := cmds[id]
@@ -404,6 +406,9 @@ func BuildServer(
 				},
 			)
 			registered[capturedName] = true
+			if c.Write && len(c.Steps) == 0 {
+				writes[capturedName] = writeTool{command: c, schema: tool.InputSchema}
+			}
 			// A row click must never mutate, and has only one field to pass.
 			// Write is no guide for a pipeline: one without a command-level
 			// method counts as a read even when its steps POST.
@@ -415,7 +420,12 @@ func BuildServer(
 
 		// Generic verbs: expose anyctl's write capability (and the jsonrpc
 		// `call`) as per-service MCP tools, mirroring the CLI's verb dispatch.
-		registerVerbTools(srv, svc, prefix, cmds, opts, cfg, tracer, stderr, registered)
+		registerVerbTools(srv, svc, prefix, cmds, opts, cfg, tracer, stderr, registered, writes)
+
+		// writes is empty under ReadOnly, so there is no preview tool either.
+		if _, taken := cmds["preview"]; !taken && len(writes) > 0 {
+			registerPreviewTool(srv, svc, toolName(prefix, "preview"), writes, cfg, tracer, registered)
+		}
 	}
 
 	return srv
@@ -447,6 +457,7 @@ func registerVerbTools(
 	tracer trace.Tracer,
 	stderr io.Writer,
 	registered map[string]bool,
+	writes writeTools,
 ) {
 	example := verbExample(svc.Transport, cmds)
 	add := func(verb, method string, write bool) {
@@ -485,6 +496,9 @@ func registerVerbTools(
 			},
 		)
 		registered[name] = true
+		if write {
+			writes[name] = writeTool{verb: verb, schema: tool.InputSchema}
+		}
 	}
 
 	if svc.Transport == "jsonrpc-ws" {
@@ -519,7 +533,16 @@ func handleCall(
 		return errorResult(fmt.Sprintf("unmarshal arguments: %v", err)), nil
 	}
 
-	// Extract positional args: arg0, arg1, …
+	args, flags, err := commandInputs(raw, svc, c)
+	if err != nil {
+		return errorResult(err.Error()), nil
+	}
+	return executeAndRender(ctx, svc, c, args, flags, drilldowns, cfg, tracer, stderr), nil
+}
+
+// commandInputs maps a named-command tool's inputs to positional template args
+// (arg0, arg1, …; missing ones are empty) and engine flags.
+func commandInputs(raw map[string]any, svc *manifest.Service, c *command.Command) ([]string, engine.Flags, error) {
 	hi := maxArgIndex(c)
 	args := make([]string, 0, hi+1)
 	for i := 0; i <= hi; i++ {
@@ -538,12 +561,11 @@ func handleCall(
 	if acceptsLimit(c, svc.Transport) {
 		limit, err := limitArg(raw)
 		if err != nil {
-			return errorResult(err.Error()), nil
+			return nil, flags, err
 		}
 		flags.Limit = limit
 	}
-
-	return executeAndRender(ctx, svc, c, args, flags, drilldowns, cfg, tracer, stderr), nil
+	return args, flags, nil
 }
 
 // commonFlags reads the universal MCP-layer inputs every tool takes.

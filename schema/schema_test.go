@@ -391,6 +391,27 @@ func TestSchemaAndValidateAgree(t *testing.T) {
 			wantValid: true,
 		},
 		{
+			name: "preview for the service and a command (both accept)",
+			yaml: "name: x\npreview: { unwrap: data.item }\ncommands:\n  run:\n    method: POST\n    path: /run\n" +
+				"    preview: { read_back: true, unwrap: result }\n",
+			wantValid: true,
+		},
+		{
+			name:      "preview.unwrap as a jq filter (both reject)",
+			yaml:      "name: x\npreview: { unwrap: .data }\n",
+			wantValid: false,
+		},
+		{
+			name:      "preview.unwrap of a command with a space (both reject)",
+			yaml:      "name: x\ncommands:\n  run:\n    method: POST\n    path: /run\n    preview: { unwrap: a b }\n",
+			wantValid: false,
+		},
+		{
+			name:      "preview unknown key (both reject)",
+			yaml:      "name: x\npreview: { url: x }\n",
+			wantValid: false,
+		},
+		{
 			name:      "ui.drilldown_by without drilldown (both reject)",
 			yaml:      "name: x\ncommands:\n  list:\n    method: GET\n    path: /list\n    ui:\n      drilldown_by: sku\n",
 			wantValid: false,

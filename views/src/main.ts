@@ -11,14 +11,9 @@
  * the render path. Never leave the screen blank.
  */
 
-import {
-  App,
-  applyDocumentTheme,
-  applyHostFonts,
-  applyHostStyleVariables,
-  type McpUiHostContext,
-} from "@modelcontextprotocol/ext-apps";
+import { App } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/client";
+import { applyHostContext, extractTextBlock } from "./host";
 import { renderErrorState, renderResult, renderTextResult, type RenderHost } from "./render";
 import { isAnyctlPayload, type AnyctlPayload } from "./types";
 import "./style.css";
@@ -31,47 +26,6 @@ if (!rootElement) {
 // Explicit annotation (rather than relying on closure narrowing, which TS
 // does not track) so every later closure sees HTMLElement, not the nullable type.
 const root: HTMLElement = rootElement;
-
-function applyHostContext(ctx: McpUiHostContext): void {
-  try {
-    if (ctx.theme) {
-      applyDocumentTheme(ctx.theme);
-    }
-    if (ctx.styles?.variables) {
-      applyHostStyleVariables(ctx.styles.variables);
-    }
-    if (ctx.styles?.css?.fonts) {
-      applyHostFonts(ctx.styles.css.fonts);
-    }
-    if (ctx.safeAreaInsets) {
-      const docStyle = document.documentElement.style;
-      docStyle.setProperty("--lc-safe-top", `${ctx.safeAreaInsets.top}px`);
-      docStyle.setProperty("--lc-safe-right", `${ctx.safeAreaInsets.right}px`);
-      docStyle.setProperty("--lc-safe-bottom", `${ctx.safeAreaInsets.bottom}px`);
-      docStyle.setProperty("--lc-safe-left", `${ctx.safeAreaInsets.left}px`);
-    }
-    if (ctx.containerDimensions) {
-      const dims = ctx.containerDimensions;
-      const height = "height" in dims ? dims.height : dims.maxHeight;
-      const docStyle = document.documentElement.style;
-      if (height === undefined) {
-        docStyle.removeProperty("--lc-host-height");
-      } else {
-        docStyle.setProperty("--lc-host-height", `${height}px`);
-      }
-    }
-  } catch (err) {
-    // Theming is cosmetic — never let it block rendering the actual result.
-    console.error("anyctl view: failed applying host context", err);
-  }
-}
-
-function extractTextBlock(result: CallToolResult): string | undefined {
-  const block = result.content?.find(
-    (c): c is { type: "text"; text: string } => c.type === "text",
-  );
-  return block?.text;
-}
 
 /** Best-effort parse: JSON text -> value, otherwise the raw string. */
 function tryParseJson(text: string): { parsed: true; value: unknown } | { parsed: false } {

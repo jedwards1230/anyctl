@@ -1,9 +1,14 @@
-# views/ — anyctl MCP Apps result View
+# views/ — anyctl MCP Apps Views
 
 A small Vite + TypeScript, vanilla-JS (no framework) project that builds the
-single self-contained HTML file anyctl serves as its universal MCP Apps
-result View: a shape-adaptive table / record / tree renderer for any read
-tool's `structuredContent`. See `internal/mcpserver/views/views.go` for how
+self-contained HTML files anyctl serves as MCP Apps Views:
+
+- `result.html`, a shape-adaptive table / record / tree renderer for any read
+  tool's `structuredContent`;
+- `confirm.html`, which shows a `<svc>_preview` result and sends that write when
+  the person says so.
+
+See `internal/mcpserver/views/views.go` for how
 the Go side embeds and serves it, and the MCP section of the repo
 `AGENTS.md`/README for the wire contract.
 
@@ -15,29 +20,33 @@ npm ci
 npm run build
 ```
 
-`npm run build` runs `tsc --noEmit` (typecheck) then `vite build`, which
-inlines all JS/CSS into one file via `vite-plugin-singlefile` and writes it
-straight to:
+`npm run build` runs `tsc --noEmit` (typecheck) then `vite build` once per page
+(`VIEW=result`, `VIEW=confirm`), which inlines all JS/CSS into one file via
+`vite-plugin-singlefile` and writes it straight to:
 
 ```
-internal/mcpserver/views/result.html
+internal/mcpserver/views/<page>.html
 ```
 
 (`vite.config.ts` sets `build.outDir` to that path and `emptyOutDir: false`
 so it never touches `views.go`/`views_test.go` living alongside it.) A plain
-`go build` never needs npm — the built `result.html` is committed.
+`go build` never needs npm — the built pages are committed.
 
-**Rebuild and commit `result.html` in the same change as any `views/` edit.**
-`views/` is dev-only for releases, so the committed `result.html` is what
+**Rebuild and commit the pages in the same change as any `views/` edit.**
+`views/` is dev-only for releases, so the committed pages are what
 ships. The `Views` CI workflow rebuilds from `views/` (Node 24, `npm ci`) and
-fails if `result.html` differs; the build is deterministic, so a fresh
+fails if one differs; the build is deterministic, so a fresh
 rebuild always matches.
+
+`build.cssTarget` must stay at browsers that know `light-dark()`. For older ones the
+minifier rewrites it to follow the computer's setting instead of the host's theme.
+`views_test.go` checks the built pages for it.
 
 ## Dev loop
 
 ```bash
 npm run dev      # vite dev server, for iterating on src/ with HMR
-npm run watch    # vite build --watch, rebuilds result.html on save
+npm run watch    # vite build --watch, rebuilds result.html on save (VIEW=confirm for the other page)
 ```
 
 For an end-to-end loop against a live `anyctl mcp --http` server, set
@@ -47,9 +56,17 @@ needed while iterating on `views/`.
 
 ## Layout
 
-- `result.html` — the Vite entry point (named to match the build's output
-  filename — no postbuild rename needed).
-- `src/main.ts` — MCP Apps SDK lifecycle: registers `ontoolresult` and the
+- `result.html`, `confirm.html` — the Vite entry points (named to match the build's
+  output filename — no postbuild rename needed).
+- `src/host.ts` — what both pages do with the host: theme, fonts, insets, text results.
+- `src/confirm-main.ts` — the confirm page's SDK side: runs the preview again, calls
+  the write tool, tells the model what the person decided.
+- `src/confirm.ts` — the confirm page itself. Its header lists the rules that keep the
+  button safe; keep them.
+- `src/preview.ts` — the words and rows of a preview, and how to read a finished write.
+  Anything short of a clear answer is "unknown". No DOM, covered by
+  `src/preview.test.ts`.
+- `src/main.ts` — the result page's MCP Apps SDK lifecycle: registers `ontoolresult` and the
   host-theme handlers before `app.connect()`, extracts the anyctl result
   wrapper from `structuredContent` (falling back to text content, then to a
   plain empty state — never throws to a blank screen).
