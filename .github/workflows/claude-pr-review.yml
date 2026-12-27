@@ -17,7 +17,7 @@ permissions:
 jobs:
   review:
     if: github.event.action != 'closed'
-    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review.yml@78283aa333de9857e442056e421ddb7e1461ae4e # v1.13.3
+    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review.yml@b5edd0ff0f20bd35f05d17d2f7209b074e60e8f1 # v1.15.0
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }} # preferred (subscription)
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -54,6 +54,6 @@ jobs:
     if: github.event.action == 'closed'
     permissions:
       actions: write
-    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review-cancel.yml@9f6e82e1035f04e19bce5c78bbd750edac3b6ff5 # v1
+    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review-cancel.yml@b5edd0ff0f20bd35f05d17d2f7209b074e60e8f1 # v1.15.0
     with:
       review_workflow: "PR Review"
