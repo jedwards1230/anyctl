@@ -294,10 +294,29 @@ Read tools additionally link an [MCP Apps](https://github.com/modelcontextprotoc
 result View — a universal HTML view a supporting host renders inline; other hosts
 fall back to the plain-text result. It needs no configuration: the result's shape
 picks the layout (fields, sections, tables, chips), and field names and values
-pick labels, units, dates and health colors. A command can adjust that with an
-optional `ui:` hint block (`view`, `columns`, `primary`, `badges`, `sort`,
-`drilldown`). `drilldown` names a single-request read command of the same service that
-takes one argument; opening a row calls it with the row's `id`.
+pick labels, units, dates and health colors. A long list of repeating rows (a log,
+a usage report) opens grouped, with a total per group that opens its rows; a list of
+named things opens as a table with a filter, sorting and a column picker. Each has a
+button for the other when the rows can be grouped. Totals cover the rows in the
+result, and the View says so when the result reports more.
+
+A command can adjust that with an optional `ui:` hint block: `view`, `columns`,
+`primary`, `badges`, `sort`, and the hints below.
+
+| Hint | Effect |
+|---|---|
+| `drilldown: <command>` | Opening a row calls this single-request read command of the same service, which takes one argument: the row's `id`. |
+| `drilldown_by: <field>` | Pass this field instead of `id`, for a command that looks things up by name or SKU. If the value goes in that command's path, use `{arg0\|path}` so a `/` or `?` in it stays one segment. |
+| `rows: <path>` | The other hints describe the list at this dotted path (`items`, `data.items`), not the object around it. |
+| `summary: { by: <field>, sum: <field> }` | Open grouped by one field, adding up another. Leave either out to let the View pick. |
+
+```yaml
+commands:
+  usage:
+    method: GET
+    path: /usage            # -> {"total": 40, "rows": [{"team": "a", "cost": 1.2}, ...]}
+    ui: { rows: rows, summary: { by: team, sum: cost } }
+```
 
 **Security:** a `--http` bind to loopback is unauthenticated (network
 reachability is the boundary). A bind to any non-loopback address *refuses to

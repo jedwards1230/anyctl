@@ -19,7 +19,9 @@ commands:
     method: GET
     path: /items
     output: { filter: "map({sku,name,quantity})" }
+    # opening a row in the MCP result View calls `item` with that row's SKU
+    ui: { drilldown: item, drilldown_by: sku }
   item:
     help: get one item by SKU
     method: GET
-    path: "/items/{arg.0}"
+    path: "/items/{arg.0|path}"

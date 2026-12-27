@@ -404,7 +404,7 @@ func BuildServer(
 				},
 			)
 			registered[capturedName] = true
-			// A row click must never mutate, and has only the row's id to pass.
+			// A row click must never mutate, and has only one field to pass.
 			// Write is no guide for a pipeline: one without a command-level
 			// method counts as a read even when its steps POST.
 			if !c.Write && len(c.Steps) == 0 && maxArgIndex(c) == 0 {
@@ -778,10 +778,12 @@ type drilldownTools map[string]string
 
 // drilldownRef is the wire form of a ui.drilldown hint. The manifest names a
 // command id; the View needs the registered tool name (which carries the
-// service or catalog prefix) and the argument that takes the row's id.
+// service or catalog prefix) and the argument that takes the row's value.
+// Field is the row field to pass (ui.drilldown_by); empty means the row's id.
 type drilldownRef struct {
-	Tool string `json:"tool"`
-	Arg  string `json:"arg"`
+	Tool  string `json:"tool"`
+	Arg   string `json:"arg"`
+	Field string `json:"field,omitempty"`
 }
 
 // wireUI is the ui: block as sent to the View: the manifest's hints with
@@ -802,7 +804,7 @@ func uiHints(ui manifest.UI, drilldowns drilldownTools) any {
 	}
 	wire := wireUI{UI: ui}
 	if tool, ok := drilldowns[ui.Drilldown]; ok {
-		wire.Drilldown = &drilldownRef{Tool: tool, Arg: "arg0"}
+		wire.Drilldown = &drilldownRef{Tool: tool, Arg: "arg0", Field: ui.DrilldownBy}
 	}
 	return wire
 }

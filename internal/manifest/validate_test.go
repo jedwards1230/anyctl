@@ -321,6 +321,9 @@ func TestValidateUI(t *testing.T) {
 		{"bad sort dir", UI{Sort: &UISort{By: "name", Dir: "sideways"}}, true},
 		{"sort with empty dir is fine (no override)", UI{Sort: &UISort{By: "name"}}, false},
 		{"drilldown naming a not-yet-declared/cross-service command is lenient", UI{Drilldown: "whatever_anything"}, false},
+		{"drilldown_by with drilldown", UI{Drilldown: "get_by_name", DrilldownBy: "name"}, false},
+		{"drilldown_by without drilldown", UI{DrilldownBy: "name"}, true},
+		{"rows and summary", UI{Rows: "data.items", Summary: &UISummary{By: "kind", Sum: "cost"}}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

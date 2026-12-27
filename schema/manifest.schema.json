@@ -338,6 +338,7 @@
     "ui": {
       "type": "object",
       "additionalProperties": false,
+      "dependencies": { "drilldown_by": ["drilldown"] },
       "description": "Optional presentation hints for the MCP Apps universal result View (Phase 2). DATA only — no HTML, no URLs, no base_url, no secret refs — so it carries no portability concerns. Absent = the View auto-detects the renderer by result shape.",
       "properties": {
         "view": {
@@ -357,7 +358,19 @@
           "description": "field -> badge style (only \"bool\" supported today)."
         },
         "sort": { "$ref": "#/definitions/uiSort" },
-        "drilldown": { "type": "string", "description": "Command id (same service) to call when a row is opened. It must be a single-request read command exposed over MCP that takes exactly one argument, which receives the row's id; anything else is ignored with a note on stderr." }
+        "drilldown": { "type": "string", "description": "Command id (same service) to call when a row is opened. It must be a single-request read command exposed over MCP that takes exactly one argument, which receives the row's id (or the field named by drilldown_by); anything else is ignored with a note on stderr." },
+        "drilldown_by": { "type": "string", "description": "Row field whose value drilldown receives, for a command that looks rows up by something other than their id (a name, a SKU). Needs drilldown." },
+        "rows": { "type": "string", "description": "Dotted path to the list inside the result (\"items\", \"data.items\") that all the other hints describe, for a command that wraps its list in an object. Without it, hints describe the top-level value only." },
+        "summary": { "$ref": "#/definitions/uiSummary" }
+      }
+    },
+    "uiSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Open the list grouped, with a total per group, instead of as a table. Either field may be left out: the View then picks it from the values.",
+      "properties": {
+        "by": { "type": "string", "description": "Field to group rows by." },
+        "sum": { "type": "string", "description": "Numeric field to add up per group. Default: a field whose name says it can be added up (cost, total, count, size), else the number of rows." }
       }
     },
     "uiSort": {
