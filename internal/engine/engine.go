@@ -166,11 +166,7 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 	}
 
 	// Apply trailing-slash rule BEFORE appending query string.
-	if svc.PathRules.TrailingSlash == "before-query" {
-		if !strings.HasSuffix(path, "/") {
-			path += "/"
-		}
-	}
+	path = applyPathRules(svc, path)
 
 	// Deny rules run on the fully expanded path, before anything is sent — and
 	// before the dry-run return, so --dry-run reports the refusal too.
@@ -252,6 +248,14 @@ func executeHTTP(ctx context.Context, req Request, svc *manifest.Service, cmd *c
 	}
 
 	return &Result{Body: respBody, Output: cmd.Output, ResponseCodec: responseCodec}, nil
+}
+
+// applyPathRules applies the service's path_rules to an expanded request path.
+func applyPathRules(svc *manifest.Service, path string) string {
+	if svc.PathRules.TrailingSlash == "before-query" && !strings.HasSuffix(path, "/") {
+		return path + "/"
+	}
+	return path
 }
 
 // checkDeny applies the service's deny: rules to one request. rawPath is the

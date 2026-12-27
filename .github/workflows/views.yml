@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   result-html-fresh:
-    name: result.html is fresh
+    name: built pages are fresh
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,9 +44,10 @@ jobs:
         working-directory: views
         run: npm test
 
-      - name: Check result.html matches the build
+      - name: Check the built pages match the build
         run: |
-          if ! git diff --exit-code --stat internal/mcpserver/views/result.html; then
-            echo "::error file=internal/mcpserver/views/result.html::result.html is stale: run \`cd views && npm ci && npm run build\` and commit the output"
+          if [ -n "$(git status --porcelain internal/mcpserver/views)" ]; then
+            git status --porcelain internal/mcpserver/views
+            echo "::error::a built view is stale: run \`cd views && npm ci && npm run build\` and commit the output"
             exit 1
           fi

@@ -88,6 +88,7 @@ type Service struct {
 	Pagination  Pagination          `yaml:"pagination"`
 	Output      Output              `yaml:"output"`
 	Commands    map[string]Command  `yaml:"commands"`
+	Preview     Preview             `yaml:"preview"` // how the MCP preview tool reads the current record (http only)
 
 	// Annotations is free-form consumer-defined metadata (owner, team, tags, …).
 	// It is the one reserved escape hatch against the otherwise-closed schema: a
@@ -233,14 +234,39 @@ type Command struct {
 	Output     Output            `yaml:"output"`
 	Pagination Pagination        `yaml:"pagination"`
 	MCPIgnore  bool              `yaml:"mcp_ignore"`
-	UI         UI                `yaml:"ui"`    // MCP Apps result-View hints (Phase 2)
-	Steps      []Step            `yaml:"steps"` // non-empty = composed command (Phase 3)
+	UI         UI                `yaml:"ui"`      // MCP Apps result-View hints (Phase 2)
+	Preview    Preview           `yaml:"preview"` // per-command override of the service's preview:
+	Steps      []Step            `yaml:"steps"`   // non-empty = composed command (Phase 3)
 
 	// Annotations is free-form consumer-defined metadata for this command (owner,
 	// team, tags, …). Like the service-level annotations: (and ui:), it is DATA
 	// only, ignored by the executor, and the reserved escape hatch against the
 	// closed schema — it never affects execution.
 	Annotations map[string]any `yaml:"annotations,omitempty"`
+}
+
+// Preview tells the MCP preview tool how to find the record a write would
+// change. It never affects how the write itself is sent.
+type Preview struct {
+	// ReadBack turns the GET of the write's own path on or off. Unset: on for
+	// PUT, PATCH and DELETE, off for anything else (a POST path is usually a
+	// list or an action, not a record).
+	ReadBack *bool `yaml:"read_back,omitempty"`
+	// Unwrap is the dotted path to the record inside the answer ("result",
+	// "data.item"), for an API that wraps its answers. A request body wrapped
+	// the same way is unwrapped too.
+	Unwrap string `yaml:"unwrap,omitempty"`
+}
+
+// Over returns p with unset fields taken from the service-wide defaults.
+func (p Preview) Over(def Preview) Preview {
+	if p.ReadBack == nil {
+		p.ReadBack = def.ReadBack
+	}
+	if p.Unwrap == "" {
+		p.Unwrap = def.Unwrap
+	}
+	return p
 }
 
 // UI carries optional presentation hints for the MCP Apps universal result
