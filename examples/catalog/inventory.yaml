@@ -24,4 +24,4 @@ commands:
   item:
     help: get one item by SKU
     method: GET
-    path: "/items/{arg.0}"
+    path: "/items/{arg.0|path}"

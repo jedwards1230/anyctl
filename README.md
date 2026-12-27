@@ -300,13 +300,13 @@ named things opens as a table with a filter, sorting and a column picker. Each h
 button for the other when the rows can be grouped. Totals cover the rows in the
 result, and the View says so when the result reports more.
 
-A command can adjust that with an optional `ui:` hint block (`view`, `columns`,
-`primary`, `badges`, `sort`, and):
+A command can adjust that with an optional `ui:` hint block: `view`, `columns`,
+`primary`, `badges`, `sort`, and the hints below.
 
 | Hint | Effect |
 |---|---|
 | `drilldown: <command>` | Opening a row calls this single-request read command of the same service, which takes one argument: the row's `id`. |
-| `drilldown_by: <field>` | Pass this field instead of `id`, for a command that looks things up by name or SKU. |
+| `drilldown_by: <field>` | Pass this field instead of `id`, for a command that looks things up by name or SKU. If the value goes in that command's path, use `{arg0\|path}` so a `/` or `?` in it stays one segment. |
 | `rows: <path>` | The other hints describe the list at this dotted path (`items`, `data.items`), not the object around it. |
 | `summary: { by: <field>, sum: <field> }` | Open grouped by one field, adding up another. Leave either out to let the View pick. |
 
