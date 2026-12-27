@@ -146,7 +146,9 @@ that prefix. The CLI and the MCP server behave the same way:
   the same message.
 - `--dry-run` (and the MCP `dry_run` argument) reports the same refusal and
   exit code. For a pipeline, `--dry-run` checks each step whose path has no
-  template tokens; a templated step path is checked when the step runs.
+  template tokens; a templated step path is checked when the step runs. A
+  `{secret.X}` in a path is a placeholder during a dry-run, so a rule that
+  depends on the secret's own value is decided when the request is made.
 
 **What is matched.** The rule matches the request path relative to `base_url`,
 after template substitution. Before matching, anyctl normalizes the path so
@@ -228,6 +230,16 @@ commands:
 Filters work on any token (`{secret.api_key|query}`, `{region|path}`). The set is
 closed — an unknown filter fails `anyctl lint`.
 
+Expansion makes one pass, so an argument's value is never expanded itself. The
+CLI's generic verbs (`svc <name> post …`) are templates too, and a body starting
+with `@` names a file to send. The MCP server's generic-verb tools are not: what
+the caller passes is sent as given (see [MCP server](#mcp-server)).
+
+`--dry-run` resolves no secrets. In the URL it shows args and vars filled in,
+`{secret.X}` as `<redacted>`, and `{env.X}` as written. Declare credentials
+under `secrets:` rather than reading them with `{env.X}`: only secret values are
+redacted from verbose output and errors.
+
 Config lives under `$XDG_CONFIG_HOME/anyctl` (or `~/.config/anyctl`); override
 with `ANYCTL_CONFIG_DIR` or `--config-dir`:
 
@@ -251,7 +263,7 @@ reference third-party catalog).
 anyctl list                           # every service + its origin (local / override / catalog:<name>)
 anyctl svc radarr list                # run a named command
 anyctl svc radarr list --filter 'length'   # gojq filter the output
-anyctl svc radarr list --dry-run      # print the resolved request, send nothing
+anyctl svc radarr list --dry-run      # preview the request, send nothing, resolve no secret
 anyctl svc tdarr get /api/v2/status   # generic verb passthrough (get/post/put/patch/delete)
 anyctl s radarr list                  # `s` is shorthand for `svc`
 
@@ -289,6 +301,11 @@ string appended to the manifest's, like the CLI's `--query`), and a paginated
 command (`cursor` / `page-number` / `page-until-short`) takes `limit` (stops
 paging at N items and sends `limit=N`, like `--limit`). The generic verb tools'
 path example comes from the service's own commands.
+
+Everything an MCP caller passes is literal data. `{secret.X}`, `{env.X}` and
+other braces in a verb's `path`, `query`, `body`, `method` or `params`, or in a
+command's arguments, are sent as typed, and a body starting with `@` is sent
+rather than read as a file. Only the manifest's own templates expand.
 
 Read tools additionally link an [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
 result View — a universal HTML view a supporting host renders inline; other hosts

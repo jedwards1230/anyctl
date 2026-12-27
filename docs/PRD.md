@@ -54,7 +54,7 @@ federating gateway in the same change.
 |---|---|---|
 | `list` | Prints each service with its origin: `local`, `override` or `catalog:<name>`. | `builtins.go` `cmdList` |
 | `svc` / `s` | Bare: same output as `list`. `svc <selector> <command> [args…]` runs a named command. `<selector>` is either a bare name or `<catalog>:<service>`. | `cli.go` `newSvcCmd` |
-| Generic verbs | `svc <s> get\|post\|put\|patch\|delete\|head <path> [body\|query]`. `call <method> [json-params]` exists on `jsonrpc-ws` services. A named command with the same id takes precedence over the verb. `@file` body works. | `internal/command/verb.go`, `cli.go` |
+| Generic verbs | `svc <s> get\|post\|put\|patch\|delete\|head <path> [body\|query]`. `call <method> [json-params]` exists on `jsonrpc-ws` services. A named command with the same id takes precedence over the verb. On the CLI the arguments are templates (§3.5) and an `@file` body works; over MCP they are literal (§3.10). | `internal/command/verb.go`, `cli.go` |
 | `doctor [service]` | Unauthenticated GET of `base_url`, or `incomplete: …`. Skips ws and templated bases. | `builtins.go` `probe` |
 | `lint [service\|file.yaml] [--strict]` | Runs structural `Validate`. `--strict` adds `ValidateComplete` (base_url and every secret bound, checked after the profile merge) and reports every service. | `builtins.go` `cmdLint` |
 | `init` | Bare: idempotently creates `config.yaml`, `services/` and `profile.yaml`. `init <name> [--auth …] [-o file] [--force]`: writes a portable starter manifest. | `init.go`, `internal/manifest/scaffold.go` |
@@ -148,8 +148,9 @@ for a query-string value) and `{token|path}` (`url.PathEscape`, for one path seg
 chained left to right (`{arg0|path|path}` double-encodes). An unknown filter is an error,
 and `lint` checks it statically. Raw stays the default because passthrough commands
 (`path: "{arg.0}"`, `query: "{arg1}"`) take whole paths and query strings. There are no
-defaults and no conditionals. The scrubber also redacts the percent-encoded forms of a
-secret. Template expansion covers path, query, headers, body,
+defaults and no conditionals. Expansion makes one pass: a substituted value is never
+expanded itself. The scrubber also redacts percent-encoded and backslash-escaped forms of
+a secret (`internal/agentsafety/escape.go`). Template expansion covers path, query, headers, body,
 `params`, auth values and `base_url`. The jq fields (`extract`, `when`,
 `body_transform`, `output.filter`) are not templates.
 
@@ -212,10 +213,11 @@ gojq is used everywhere. `json` mode is pretty-printed with HTML escaping off, m
 | Scoping | `--read-only` omits tools where `Write` is true. `--service a,b` is an allowlist and accepts qualified names. Unknown names exit 2. |
 | Write classification | HTTP: any method other than GET/HEAD/OPTIONS/empty. jsonrpc: anything not matching `.query/.get/.config/core.ping/.list/.info`. `call` is always write. `command.go` `isWrite`. |
 | Annotations | `readOnlyHint`; DELETE/PUT get `destructive` + `idempotent`; POST/PATCH get non-destructive; `openWorldHint` is always true; descriptions carry a `[WRITE]` suffix. `agentsafety.Hints`, `TestHints`. |
-| Dry-run | Builds the request with no network and no secret resolution; auth is shown as `<redacted>`. `TestDryRunToolInputSkipsNetwork`. |
+| Caller input | Literal data. A generic verb's `path`/`query`/`body`/`method`/`params` are never template-expanded and never read as `@file` (`command.Command.Literal`), and a named command's args are substituted once, not re-expanded. Manifest-authored templates expand as on the CLI. `TestVerbInputIsLiteral`, `TestNamedCommandInputIsLiteral`, `TestJSONRPCCallInputIsLiteral`. |
+| Dry-run | Builds the request with no network and no secret resolution, on both faces. In the URL, args and vars are expanded, `{secret.X}` shows as `<redacted>` and `{env.X}` as written; headers and body show their templates; auth is `<redacted>`. `deny:` rules still apply, with a placeholder for any `{secret.X}` in the path. `TestDryRunToolInputSkipsNetwork`, `TestDryRunResolvesNoSecretInURL`, `TestDryRunStillDenies`. |
 | Errors | `IsError` + text + `StructuredContent {error, class, status?}`. `TestStructuredTypedErrorResult`. |
 | Audit | One JSON line on stderr per **write** call (ok/error/dry-run). `{secret.X}` tokens are masked; `caller` is `"unknown"`. `TestMutationAuditRecordEmittedOnWrite`. |
-| Secret scrubbing | Resolved values are scrubbed from verbose output and error strings (`agentsafety.NewScrubber`). Response bodies are returned unmodified. |
+| Secret scrubbing | Resolved `secrets:` values are scrubbed from verbose output and error strings, including network, auth, websocket and JSON-RPC errors, and so from trace spans (`agentsafety.NewScrubber`, `transport.redactError`). A deny refusal shows the previewed path. `{env.X}` values are not tracked as secrets. Response bodies are returned unmodified. |
 | Result View | Read tools get `_meta.ui.resourceUri = ui://<FederationName>/result` and `StructuredContent {result, <FederationName>: {service, command, title, ui}}`. One embedded HTML file (`views/result.html`; `ANYCTL_VIEWS_DIR` overrides). Write tools get neither. A dry-run result carries no StructuredContent. The View groups, adds up, filters and sorts the rows it was sent; it never fetches more, except one drilldown call per opened row. |
 | Write preview | `<prefix>_preview`, read-only, for each service with at least one single-request write tool; absent under `--read-only`; a manifest command `preview` wins. Input `{tool, arguments}`, where `tool` is one of that service's write tools. Returns the request (no secret resolved) and, for PUT/PATCH/DELETE or `preview.read_back: true`, a comparison with a plain GET of the same path (10 s, 1 MiB, `deny:` applies). Linked to `ui://<FederationName>/confirm` (`views/confirm.html`), which calls the write tool with the same arguments. `preview.go`, `previewdiff.go`, `engine/preview.go`, `TestPreview*`. |
 | Transports | stdio (default). `--http addr` serves `/mcp` and `GET /healthz`. `/mcp` is stateless (POST only, no `Mcp-Session-Id`; GET/DELETE answer 405) and serves protocol 2026-07-28 alongside legacy `initialize`. A non-loopback bind refuses to start without `ANYCTL_MCP_AUTH_TOKEN` / `--auth-token-file` (constant-time bearer) unless `--allow-unauthenticated` is passed. |
@@ -254,7 +256,8 @@ Open issues (`jedwards1230/anyctl`):
 - #60 — manifest layering/overlays. Declined; see §5.
 - #30 — `catalog add <openapi-url>`: scaffold a manifest from an OpenAPI spec into the
   override dir.
-- #49 — `svc post/put --no-expand` to send a body without template expansion.
+- #49 — CLI `svc post/put --no-expand` to send a body without template expansion. MCP
+  verb tools already send it as given.
 - #62 — downstream sequencing around dropping the embedded catalog floor.
 - #76 — adopt the MCP 2026-07-28 spec (go-sdk v1.7.0, stateless transport).
 - #78 — no response-size or token-budget control for MCP callers.
@@ -305,7 +308,8 @@ step method writes), L5 (`@file` step bodies).
 - A new service is one YAML file. Zero Go changes, and `lint --strict` plus a `--dry-run`
   confirm it before the first live call.
 - The CLI and MCP produce the same request and the same filtered result for the same
-  input. The only differences are the ones listed in §4.
+  input. The only differences are the ones listed in §4, and that MCP input is literal
+  while CLI verb arguments are templates (§3.10).
 - A catalog that passes `catalog validate` installs cleanly, carries no endpoints or
   credentials, and stays inert until profiled.
 - Every failure maps to a documented exit class (`agentsafety.Classify`). No secret value

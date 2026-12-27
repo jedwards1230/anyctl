@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 
@@ -19,6 +20,10 @@ import (
 //     rules are written in), when the hop sits under that prefix.
 //
 // With a base_url at the host root the two forms are the same path.
+//
+// A refusal names the rule but not the hop's path: the server chose that path and
+// may have echoed a credential into it, already decoded by url.Parse and so out
+// of the value scrubber's reach.
 func denyRedirectCheck(svc *manifest.Service, base string) func(method string, u *url.URL) error {
 	if len(svc.Deny) == 0 {
 		return nil
@@ -27,7 +32,7 @@ func denyRedirectCheck(svc *manifest.Service, base string) func(method string, u
 	if err != nil {
 		// Unreachable in practice (checkDeny already compiled the same rules
 		// before the first request), but never degrade to "allow".
-		cfgErr := checkDeny(svc, "", "/")
+		cfgErr := checkDeny(svc, "", "/", "/")
 		return func(string, *url.URL) error { return cfgErr }
 	}
 	var baseHost, basePrefix string
@@ -37,7 +42,7 @@ func denyRedirectCheck(svc *manifest.Service, base string) func(method string, u
 			basePrefix = p
 		}
 	}
-	return func(method string, u *url.URL) error {
+	check := func(method string, u *url.URL) error {
 		hop := pathdeny.Normalize(u.EscapedPath())
 		if err := pathdeny.Check(rules, method, hop); err != nil {
 			return err
@@ -56,5 +61,13 @@ func denyRedirectCheck(svc *manifest.Service, base string) func(method string, u
 			return pathdeny.Check(rules, method, hop[n:])
 		}
 		return nil
+	}
+	return func(method string, u *url.URL) error {
+		err := check(method, u)
+		var d *pathdeny.DeniedError
+		if errors.As(err, &d) {
+			d.Path = "(redirect target)"
+		}
+		return err
 	}
 }

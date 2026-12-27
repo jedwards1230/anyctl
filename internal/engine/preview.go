@@ -10,6 +10,7 @@ import (
 
 	"github.com/jedwards1230/anyctl/internal/agentsafety"
 	"github.com/jedwards1230/anyctl/internal/auth"
+	"github.com/jedwards1230/anyctl/internal/command"
 	"github.com/jedwards1230/anyctl/internal/manifest"
 	"github.com/jedwards1230/anyctl/internal/secret"
 	"github.com/jedwards1230/anyctl/internal/template"
@@ -22,8 +23,6 @@ const (
 	readCurrentTimeout  = 10 * time.Second
 	readCurrentMaxBytes = 1 << 20
 )
-
-const redacted = "<redacted>"
 
 // Preview is a request described as fields: what --dry-run prints as text, with
 // the caller's arguments filled in. It holds no credential.
@@ -59,21 +58,19 @@ func PreviewRequest(req Request) (*Preview, error) {
 		return nil, err
 	}
 	getenv := requestGetenv(req)
-	env := template.Env{Vars: envOverrideVars(svc, getenv), Args: req.Args, Secrets: redactedSecrets{}, Getenv: getenv}
-	base, err := resolveBaseURL(ep.BaseURL, svc, env, getenv)
-	if err != nil {
-		return nil, err
-	}
+	env := template.Env{Vars: envOverrideVars(svc, getenv), Args: req.Args, Secrets: noSecrets{}, Getenv: getenv}
+	show := fieldExpander(cmd, env.Preview)
 	authSpec := svc.Auth
 	if ep.Auth != nil {
 		authSpec = *ep.Auth
 	}
 
-	shown := env
-	shown.Getenv = func(name string) string { return "{env." + name + "}" }
-
 	if svc.Transport == "jsonrpc-ws" {
-		params, err := shown.Expand(cmd.Params)
+		base, err := env.Preview(baseURLTemplate(ep.BaseURL, svc, getenv))
+		if err != nil {
+			return nil, err
+		}
+		params, err := show(cmd.Params)
 		if err != nil {
 			return nil, fmt.Errorf("expand params: %w", err)
 		}
@@ -83,30 +80,11 @@ func PreviewRequest(req Request) (*Preview, error) {
 		return &Preview{Method: cmd.Method, URL: base, Body: params, JSONRPC: true}, nil
 	}
 
-	// The rules see the real path, the caller sees the one without env values.
-	realPath, err := env.Expand(cmd.Path)
-	if err != nil {
-		return nil, fmt.Errorf("expand path: %w", err)
-	}
-	if err := checkDeny(svc, cmd.Method, applyPathRules(svc, realPath)); err != nil {
-		return nil, err
-	}
-	path, err := shown.Expand(cmd.Path)
-	if err != nil {
-		return nil, fmt.Errorf("expand path: %w", err)
-	}
-	url := joinURL(base, applyPathRules(svc, path))
-	query, err := buildQuery(cmd, shown, req.Flags)
+	url, err := previewURL(req.Flags, svc, cmd, ep, env)
 	if err != nil {
 		return nil, err
 	}
-	if query != "" {
-		url += "?" + query
-	}
-	// The |query and |path filters escape the placeholder along with the value.
-	url = strings.ReplaceAll(url, "%3Credacted%3E", redacted)
-
-	headers, err := expandHeaders(cmd.Headers, shown)
+	headers, err := expandHeaders(cmd.Headers, show)
 	if err != nil {
 		return nil, err
 	}
@@ -115,11 +93,11 @@ func PreviewRequest(req Request) (*Preview, error) {
 		headers[k] = transport.RedactHeader(k, v)
 	}
 	p := &Preview{Method: strings.ToUpper(cmd.Method), URL: url, Headers: headers}
-	if file, ok := strings.CutPrefix(cmd.Body, "@"); ok {
+	if file, ok := strings.CutPrefix(cmd.Body, "@"); ok && !cmd.Literal {
 		p.BodyFile = file
 		return p, nil
 	}
-	if p.Body, err = shown.Expand(cmd.Body); err != nil {
+	if p.Body, err = show(cmd.Body); err != nil {
 		return nil, fmt.Errorf("expand body: %w", err)
 	}
 	return p, nil
@@ -155,20 +133,19 @@ func ReadCurrent(ctx context.Context, req Request) ([]byte, error) {
 		Secrets: secret.New(ctx, req.Config, svc.Secrets, svc.EnvPrefix, req.Runner),
 		Getenv:  getenv,
 	}
-	base, err := resolveBaseURL(ep.BaseURL, svc, env, getenv)
+	base, err := resolveBaseURL(ep.BaseURL, svc, env)
 	if err != nil {
 		return nil, err
 	}
-	path, err := env.Expand(cmd.Path)
+	path, err := readBackPath(svc, cmd, env.Expand)
 	if err != nil {
-		return nil, fmt.Errorf("expand path: %w", err)
+		return nil, err
 	}
-	// An argument can bring its own query string along.
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
+	shownPath, err := readBackPath(svc, cmd, env.Preview)
+	if err != nil {
+		return nil, err
 	}
-	path = applyPathRules(svc, path)
-	if err := checkDeny(svc, "GET", path); err != nil {
+	if err := checkDeny(svc, "GET", path, shownPath); err != nil {
 		return nil, err
 	}
 	authSpec := svc.Auth
@@ -194,10 +171,18 @@ func ReadCurrent(ctx context.Context, req Request) ([]byte, error) {
 	return []byte(redact(string(body))), nil
 }
 
-// redactedSecrets is a template resolver that never looks a secret up.
-type redactedSecrets struct{}
-
-func (redactedSecrets) Secret(string) (string, error) { return redacted, nil }
+// readBackPath is cmd's path without a query: an argument can bring its own
+// query string along.
+func readBackPath(svc *manifest.Service, cmd *command.Command, expand func(string) (string, error)) (string, error) {
+	path, err := fieldExpander(cmd, expand)(cmd.Path)
+	if err != nil {
+		return "", fmt.Errorf("expand path: %w", err)
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	return applyPathRules(svc, path), nil
+}
 
 func requestGetenv(req Request) func(string) string {
 	if req.Getenv != nil {

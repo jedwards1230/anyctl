@@ -16,6 +16,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jedwards1230/anyctl/internal/agentsafety"
 	"github.com/jedwards1230/anyctl/internal/auth"
 	"github.com/jedwards1230/anyctl/internal/brand"
 	"github.com/jedwards1230/anyctl/internal/command"
@@ -178,7 +179,7 @@ func runStep(
 	accVars map[string]any,
 	stderr io.Writer,
 ) error {
-	base, err := resolveBaseURL(ep.BaseURL, svc, stepEnv, stepEnv.Getenv)
+	base, err := resolveBaseURL(ep.BaseURL, svc, stepEnv)
 	if err != nil {
 		return fmt.Errorf("resolve base URL: %w", err)
 	}
@@ -187,11 +188,15 @@ func runStep(
 	if err != nil {
 		return fmt.Errorf("expand path: %w", err)
 	}
+	shownPath, err := stepEnv.Preview(step.Path)
+	if err != nil {
+		return fmt.Errorf("expand path: %w", err)
+	}
 	method := step.Method
 	if method == "" {
 		method = "GET"
 	}
-	if err := checkDeny(svc, method, path); err != nil {
+	if err := checkDeny(svc, method, path, shownPath); err != nil {
 		return err
 	}
 	url := joinURL(base, path)
@@ -204,7 +209,7 @@ func runStep(
 		url += "?" + strings.TrimPrefix(q, "?")
 	}
 
-	headers, err := expandHeaders(step.Headers, stepEnv)
+	headers, err := expandHeaders(step.Headers, stepEnv.Expand)
 	if err != nil {
 		return err
 	}
@@ -360,12 +365,13 @@ func dryRunPipeline(svc *manifest.Service, cmd *command.Command) (*Result, error
 		// the pipeline, so --dry-run can report its refusal; a templated path
 		// is checked when the step executes (its vars come from earlier steps).
 		if !strings.ContainsAny(step.Path, "{}") {
-			if err := checkDeny(svc, method, step.Path); err != nil {
+			if err := checkDeny(svc, method, step.Path, step.Path); err != nil {
 				return nil, fmt.Errorf("step %s: %w", stepID, err)
 			}
 		}
 
-		_, _ = fmt.Fprintf(&b, "  step %s: %s %s%s\n", stepID, strings.ToUpper(method), baseURL, step.Path)
+		_, _ = fmt.Fprintf(&b, "  step %s: %s %s%s\n", stepID, strings.ToUpper(method),
+			agentsafety.RedactSecretTokens(baseURL), agentsafety.RedactSecretTokens(step.Path))
 		if step.Endpoint != "" {
 			_, _ = fmt.Fprintf(&b, "    endpoint: %s\n", step.Endpoint)
 		}

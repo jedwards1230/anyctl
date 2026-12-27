@@ -31,6 +31,13 @@ type Command struct {
 	Preview    manifest.Preview // how to read back the record a write changes
 	Steps      []manifest.Step
 	Write      bool // non-GET / mutating jsonrpc — informational only (binary gates nothing)
+
+	// Literal marks Path/Query/Headers/Body/Params as caller data rather than
+	// templates: the engine sends them byte for byte, with no {token} expansion
+	// and no @file read. The MCP server sets it on every generic-verb command,
+	// whose fields come from a remote caller. Manifest-authored parts of the
+	// request (base_url, auth) still expand.
+	Literal bool
 }
 
 // FromManifest builds the command set declared in a service's commands: block.

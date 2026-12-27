@@ -51,15 +51,22 @@ func RedactSecretTokens(s string) string {
 
 // DryRun renders the byte-identical HTTP dry-run preview: a request line, one
 // header line per header (auth values and {secret.X} tokens redacted), and the
-// (redacted) body when present.
-func DryRun(method, url string, headers map[string]string, body []byte) string {
+// (redacted) body when present. url is printed as given, so the caller must build
+// it without resolving secrets (template.Env.Preview). literalBody marks a body
+// that is caller data rather than a template: it prints verbatim, since a
+// {secret.X} in it is only text.
+func DryRun(method, url string, headers map[string]string, body []byte, literalBody bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s\n", strings.ToUpper(method), url)
 	for k, v := range headers {
 		fmt.Fprintf(&b, "%s: %s\n", k, transport.RedactHeader(k, RedactSecretTokens(v)))
 	}
 	if len(body) > 0 {
-		fmt.Fprintf(&b, "\n%s\n", RedactSecretTokens(string(body)))
+		shown := string(body)
+		if !literalBody {
+			shown = RedactSecretTokens(shown)
+		}
+		fmt.Fprintf(&b, "\n%s\n", shown)
 	}
 	return b.String()
 }

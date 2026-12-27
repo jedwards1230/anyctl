@@ -173,7 +173,7 @@ func previewWrite(ctx context.Context, req *mcp.CallToolRequest, svc *manifest.S
 		ereq.Args, ereq.Flags, err = commandInputs(args, svc, target.command)
 	} else {
 		ereq.Flags = commonFlags(args)
-		ereq.Command, err = command.Verb(svc.Transport, target.verb, verbArgs(target.verb, args))
+		ereq.Command, err = verbCommand(svc, target.verb, args)
 		if err == nil {
 			ereq.Command.Preview = svc.Preview
 		}
