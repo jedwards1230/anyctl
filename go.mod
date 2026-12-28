@@ -15,7 +15,7 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/itchyny/gojq v0.12.21
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/pb33f/libopenapi v0.45.5
+	github.com/pb33f/libopenapi v0.46.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/spf13/cobra v1.10.2
 	go.opentelemetry.io/otel v1.48.0
