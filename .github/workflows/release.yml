@@ -193,7 +193,7 @@ jobs:
     name: Tag & Generate Notes
     needs: [detect]
     if: needs.detect.outputs.release == 'true'
-    uses: jedwards1230/release-workflows/.github/workflows/ai-release.yml@9f6e82e1035f04e19bce5c78bbd750edac3b6ff5 # v1
+    uses: jedwards1230/release-workflows/.github/workflows/ai-release.yml@05e95312cc807e92d8b334c5c805fd7f4da1122a # v1
     with:
       service_name: anyctl
       service_description: "a manifest-driven CLI for HTTP/RPC service APIs"
@@ -327,7 +327,7 @@ jobs:
           cat /tmp/ai_body.md >> /tmp/release_body.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Release ${{ needs.prepare.outputs.version }}
