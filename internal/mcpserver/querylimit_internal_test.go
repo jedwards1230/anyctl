@@ -161,6 +161,7 @@ func TestMaxArgIndexFilteredTokens(t *testing.T) {
 		{"mixed raw and filtered", &command.Command{Path: "/{arg.0}/x", Query: "s={arg.1|query}&e={arg2|query}"}, 2},
 		{"chained path filter", &command.Command{Path: "/r/{arg.3|path|path}"}, 3},
 		{"step query filter", &command.Command{Steps: []manifest.Step{{ID: "s", Path: "/l", Query: "term=tmdb:{arg1|query}"}}}, 1},
+		{"step params", &command.Command{Steps: []manifest.Step{{ID: "s", Method: "pool.query", Params: `["{arg2}"]`}}}, 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

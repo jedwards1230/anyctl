@@ -62,7 +62,7 @@ func FromManifest(svc *manifest.Service) map[string]*Command {
 			UI:         c.UI,
 			Preview:    c.Preview.Over(svc.Preview),
 			Steps:      c.Steps,
-			Write:      isWrite(svc.Transport, c.Method),
+			Write:      isWriteCommand(svc.Transport, c),
 		}
 	}
 	return out
@@ -76,6 +76,29 @@ func SortedIDs(cmds map[string]*Command) []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// isWriteCommand classifies a manifest command. A jsonrpc-ws pipeline writes if
+// any of its steps does, since the steps are what runs; a method of its own can
+// only mark it as a write, never hide one.
+func isWriteCommand(transport string, c manifest.Command) bool {
+	if transport == "jsonrpc-ws" && len(c.Steps) > 0 {
+		return StepsWrite(transport, c.Steps) || (c.Method != "" && isWrite(transport, c.Method))
+	}
+	return isWrite(transport, c.Method)
+}
+
+// StepsWrite reports whether any step, or any step's on_error fallback, calls a
+// method that isn't a read.
+func StepsWrite(transport string, steps []manifest.Step) bool {
+	for i := range steps {
+		for s := &steps[i]; s != nil; s = s.OnError {
+			if isWrite(transport, s.Method) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isWrite(transport, method string) bool {

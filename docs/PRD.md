@@ -171,6 +171,7 @@ Behavior is pinned by `internal/engine/pipeline_test.go` (`TestPipelineMultiStep
 | `confirm: msg` | Aborts unless `--yes`. |
 | `on_error: <step>` | Runs a fallback step, then continues. If the fallback's endpoint can't resolve, the original error is surfaced. |
 | `body_transform: jq` | Builds the JSON body from the accumulated vars and replaces `body`. |
+| `method`, `params` on a `jsonrpc-ws` service | The step calls `method` (required) with `params`, a templated JSON array, and extracts from the result. Each step opens its own connection and logs in again. The http-only fields above (`path`, `query`, `headers`, `body`, `body_transform`, `decode`, `capture_header`) are rejected, as is `params` on an `http` step. |
 | Final `output.filter` | jq over the accumulated var map (vars plus `env`), not over the last response. |
 
 There is no pipeline example in `examples/`. A real single-service example (sunshine
@@ -242,10 +243,10 @@ Current-state facts, verified in source.
 | L1 | MCP inputs are untyped `arg0..N` strings and none are required. On MCP a missing arg becomes `""` and the request still runs; on the CLI the same template errors ("only K args were given"). | `mcpserver.go` `buildSchema`, `handleCall`; `template.go` `arg` |
 | L2 | Positional args are not visible to jq in pipelines (`when`, `extract`, `body_transform`, final filter). Only templated step fields see them. | `pipeline.go` (accVars seeded from service vars only) |
 | L3 | `confirm:` steps cannot run over MCP, because `engine.Flags.Yes` is never set on that path, so the step always aborts. | `mcpserver.go` `executeAndRender` |
-| L4 | A steps-only command with no command-level `method` is classified as read. It gets no audit record, keeps `readOnlyHint`, stays listed under `--read-only`, and gets the View, even when its steps POST. | `command.go` `isWrite("", "")` |
+| L4 | A steps-only `http` command with no command-level `method` is classified as read (on `jsonrpc-ws` its steps decide). It gets no audit record, keeps `readOnlyHint`, stays listed under `--read-only`, and gets the View, even when its steps POST. | `command.go` `isWrite("", "")` |
 | L5 | A step `body` cannot be `@file`: it is template-expanded literally. The schema description says "Inline JSON or @file". | `pipeline.go` `runStep` vs `engine.go` `resolveBody` |
 | L6 | A local override replaces the whole manifest. No field-level merge. | `load.go` |
-| L7 | Pipeline steps are HTTP-only, even on a `jsonrpc-ws` service. Steps also ignore `path_rules`, pagination, `noauth`, and the request `codec` (body is always `application/json`). | `pipeline.go` `runStep` |
+| L7 | Pipeline steps ignore `path_rules`, pagination, `noauth`, and the request `codec` (body is always `application/json`). | `pipeline.go` `runStep` |
 | L10 | Accepted but unimplemented values: auth `login-flow`/`external-tool` (fail at call time), `codec.response: hujson` (decoded as plain JSON), `output.mode: table` (renders as json). | `auth.go`, `render.go`, schema enums |
 | L11 | `self-update` verifies against the release's own `.sha256` (integrity) but does not check the cosign signature (authenticity). | `selfupdate.go` |
 | L12 | The MCP audit record has no caller identity, and generic-verb calls log empty `params` (path and body are not recorded). | `mcpserver.go` `auditMutation`, `handleVerb` |

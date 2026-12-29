@@ -342,9 +342,10 @@ func validatePreview(p Preview) error {
 	return nil
 }
 
-// templateToken matches a {…} template segment so JSON-array shape checks can
-// tolerate non-JSON template grammar like [{arg.0}].
-var templateToken = regexp.MustCompile(`\{[^}]*\}`)
+// templateToken matches a well-formed template token (the grammar of
+// internal/template's tokenRe) so JSON-array shape checks can tolerate [{arg.0}].
+// A JSON object is not a token, so nested objects are checked as the JSON they are.
+var templateToken = regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_.-]*(\|[A-Za-z_][A-Za-z0-9_]*)*\}`)
 
 // validateJSONRPCParams checks that a jsonrpc-ws command's params is a JSON
 // array. Template tokens are replaced with a placeholder first, so [{arg.0}]
@@ -374,18 +375,27 @@ func validateSteps(id string, c Command, s *Service) error {
 }
 
 // validateStep validates one pipeline step (and recursively its on_error step):
-// a named endpoint must exist, the step must target a path or endpoint, and every
-// jq expression (extract/when/body_transform) must parse.
+// a named endpoint must exist, the step must say what to call (a path or endpoint,
+// or a method on a jsonrpc-ws service), and every jq expression (extract/when/body_transform) must parse.
 func validateStep(cmdID, stepID string, step Step, s *Service) error {
 	if step.Endpoint != "" {
 		if _, ok := s.Endpoints[step.Endpoint]; !ok {
 			return &ConfigError{Err: fmt.Errorf("command %q %s: references unknown endpoint %q", cmdID, stepID, step.Endpoint)}
 		}
 	}
-	if step.Path == "" && step.Endpoint == "" {
-		return &ConfigError{Err: fmt.Errorf("command %q %s: must set path or endpoint", cmdID, stepID)}
+	if transportOf(s.Transport) == "jsonrpc-ws" {
+		if err := validateJSONRPCStep(cmdID, stepID, step); err != nil {
+			return err
+		}
+	} else {
+		if step.Path == "" && step.Endpoint == "" {
+			return &ConfigError{Err: fmt.Errorf("command %q %s: must set path or endpoint", cmdID, stepID)}
+		}
+		if step.Params != "" {
+			return &ConfigError{Err: fmt.Errorf("command %q %s: params is for jsonrpc-ws services; use query or body", cmdID, stepID)}
+		}
 	}
-	if err := checkTemplateFilters(step.Headers, step.Path, step.Query, step.Body); err != nil {
+	if err := checkTemplateFilters(step.Headers, step.Path, step.Query, step.Body, step.Params); err != nil {
 		return &ConfigError{Err: fmt.Errorf("command %q %s: %w", cmdID, stepID, err)}
 	}
 	for varName, expr := range step.Extract {
@@ -407,6 +417,35 @@ func validateStep(cmdID, stepID string, step Step, s *Service) error {
 		if err := validateStep(cmdID, stepID+".on_error", *step.OnError, s); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateJSONRPCStep checks a step of a jsonrpc-ws service: it calls a method
+// with params, so the fields that describe an HTTP request or its response would
+// be silently ignored and are refused instead.
+func validateJSONRPCStep(cmdID, stepID string, step Step) error {
+	if step.Method == "" {
+		return &ConfigError{Err: fmt.Errorf("command %q %s: must set method (the jsonrpc method to call)", cmdID, stepID)}
+	}
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"path", step.Path != ""},
+		{"query", step.Query != ""},
+		{"headers", len(step.Headers) > 0},
+		{"body", step.Body != ""},
+		{"body_transform", step.BodyTransform != ""},
+		{"decode", step.Decode != ""},
+		{"capture_header", len(step.CaptureHeader) > 0},
+	} {
+		if f.set {
+			return &ConfigError{Err: fmt.Errorf("command %q %s: %s is for http services; a jsonrpc-ws step takes method and params", cmdID, stepID, f.name)}
+		}
+	}
+	if step.Params != "" {
+		return validateJSONRPCParams(cmdID+" "+stepID, step.Params)
 	}
 	return nil
 }

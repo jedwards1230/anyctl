@@ -574,7 +574,8 @@ them; a bespoke one is a few edits in
   (with token cache), and `ws-login`.
 - **Two command sources:** hand-written `commands:`, or OpenAPI inference from a
   `spec:`. A command can also declare `steps:` for composed pipelines
-  (extract → feed the next request, with `when:`/`confirm:`/`on_error:`).
+  (extract → feed the next request, with `when:`/`confirm:`/`on_error:`), on
+  either transport.
 - **Unopinionated executor.** The binary gates nothing — it does exactly what the
   manifest says — **except** what a manifest itself opts into: a step marked
   `confirm:` (aborts unless `--yes` clears it) and [`deny:` rules](#deny-rules)

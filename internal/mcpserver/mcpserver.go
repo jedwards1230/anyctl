@@ -57,7 +57,7 @@ func scanArgIndices(s string, max int) int {
 
 // maxArgIndex returns the highest arg index referenced in all template fields of
 // a command, or -1 if none exist. It covers the http fields (Path/Query/Body),
-// the jsonrpc-ws Params, and each pipeline step's templated Path/Query/Body —
+// the jsonrpc-ws Params, and each pipeline step's templated Path/Query/Body/Params —
 // but NOT the jq fields (extract/when/body_transform), which are jq, not
 // templates. Without Params/Steps coverage a ws `call` or a pipeline command
 // would expose no argN in its MCP inputSchema and silently run with empty args.
@@ -67,7 +67,7 @@ func maxArgIndex(c *command.Command) int {
 		max = scanArgIndices(f, max)
 	}
 	for _, step := range c.Steps {
-		for _, f := range []string{step.Path, step.Query, step.Body} {
+		for _, f := range []string{step.Path, step.Query, step.Body, step.Params} {
 			max = scanArgIndices(f, max)
 		}
 	}
@@ -210,7 +210,7 @@ func imageHosts(loaded *manifest.Loaded, opts Options) []string {
 			continue
 		}
 		for _, c := range command.FromManifest(svc) {
-			if c.UI.Image != "" && !c.MCPIgnore && onlyReads(c) {
+			if c.UI.Image != "" && !c.MCPIgnore && onlyReads(c, svc.Transport) {
 				hosts = append(hosts, svc.ImageHosts...)
 				break
 			}
@@ -454,7 +454,7 @@ func BuildServer(
 			if previewable {
 				writes[capturedName] = writeTool{command: c, schema: tool.InputSchema}
 			}
-			if onlyReads(c) {
+			if onlyReads(c, svc.Transport) {
 				shows[capturedName] = handler
 			}
 			// A row click must never mutate, and has only one field to pass.

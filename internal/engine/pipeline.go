@@ -167,8 +167,8 @@ func executePipeline(
 	return &Result{Body: body, Output: renderedOutput}, nil
 }
 
-// runStep issues the HTTP request for one pipeline step and updates accVars
-// with any extracted vars and captured headers.
+// runStep issues the request for one pipeline step and updates accVars with any
+// extracted vars and captured headers.
 func runStep(
 	ctx context.Context,
 	req Request,
@@ -179,6 +179,10 @@ func runStep(
 	accVars map[string]any,
 	stderr io.Writer,
 ) error {
+	if svc.Transport == "jsonrpc-ws" {
+		return runStepJSONRPCWS(ctx, req, svc, step, ep, stepEnv, accVars, stderr)
+	}
+
 	base, err := resolveBaseURL(ep.BaseURL, svc, stepEnv)
 	if err != nil {
 		return fmt.Errorf("resolve base URL: %w", err)
@@ -289,13 +293,8 @@ func runStep(
 		}
 	}
 
-	// Extract: run jq expressions against decoded body → store in accVars.
-	for varName, jqExpr := range step.Extract {
-		val, err := pipelineJQFirst(jqExpr, decoded)
-		if err != nil {
-			return fmt.Errorf("extract %q: %w", varName, err)
-		}
-		accVars[varName] = val
+	if err := extractVars(step, decoded, accVars); err != nil {
+		return err
 	}
 
 	// CaptureHeader: store response header values in accVars.
@@ -303,6 +302,45 @@ func runStep(
 		accVars[varName] = respHeaders.Get(headerName)
 	}
 
+	return nil
+}
+
+// runStepJSONRPCWS is runStep for a jsonrpc-ws service: it calls the step's
+// method with its params, exactly as a single command would, and extracts from
+// the result. Login is connection-scoped and each step opens its own connection,
+// so every step logs in again.
+func runStepJSONRPCWS(
+	ctx context.Context,
+	req Request,
+	svc *manifest.Service,
+	step manifest.Step,
+	ep resolvedEndpoint,
+	stepEnv template.Env,
+	accVars map[string]any,
+	stderr io.Writer,
+) error {
+	cmd := &command.Command{ID: step.ID, Method: step.Method, Params: step.Params}
+	res, err := executeJSONRPCWS(ctx, req, svc, cmd, ep, stepEnv, stderr)
+	if err != nil {
+		return err
+	}
+	var decoded any
+	if err := json.Unmarshal(res.Body, &decoded); err != nil {
+		return fmt.Errorf("decode json: %w", err)
+	}
+	return extractVars(step, decoded, accVars)
+}
+
+// extractVars runs a step's extract: expressions against its decoded response
+// and stores the results in accVars.
+func extractVars(step manifest.Step, decoded any, accVars map[string]any) error {
+	for varName, jqExpr := range step.Extract {
+		val, err := pipelineJQFirst(jqExpr, decoded)
+		if err != nil {
+			return fmt.Errorf("extract %q: %w", varName, err)
+		}
+		accVars[varName] = val
+	}
 	return nil
 }
 
@@ -347,11 +385,6 @@ func dryRunPipeline(svc *manifest.Service, cmd *command.Command) (*Result, error
 			stepID = fmt.Sprintf("step[%d]", i)
 		}
 
-		method := step.Method
-		if method == "" {
-			method = "GET"
-		}
-
 		ep, err := resolveStepEndpoint(svc, step)
 		if err != nil {
 			return nil, fmt.Errorf("step %s: %w", stepID, err)
@@ -361,17 +394,25 @@ func dryRunPipeline(svc *manifest.Service, cmd *command.Command) (*Result, error
 			baseURL = svc.BaseURL
 		}
 
-		// A step path with no template tokens is fully known without running
-		// the pipeline, so --dry-run can report its refusal; a templated path
-		// is checked when the step executes (its vars come from earlier steps).
-		if !strings.ContainsAny(step.Path, "{}") {
-			if err := checkDeny(svc, method, step.Path, step.Path); err != nil {
-				return nil, fmt.Errorf("step %s: %w", stepID, err)
-			}
-		}
+		if svc.Transport == "jsonrpc-ws" {
+			params := pipelineFirstNonEmpty(step.Params, "[]")
+			_, _ = fmt.Fprintf(&b, "  step %s: WS %s call %s %s\n", stepID,
+				agentsafety.RedactSecretTokens(baseURL), step.Method, agentsafety.RedactSecretTokens(params))
+		} else {
+			method := pipelineFirstNonEmpty(step.Method, "GET")
 
-		_, _ = fmt.Fprintf(&b, "  step %s: %s %s%s\n", stepID, strings.ToUpper(method),
-			agentsafety.RedactSecretTokens(baseURL), agentsafety.RedactSecretTokens(step.Path))
+			// A step path with no template tokens is fully known without running
+			// the pipeline, so --dry-run can report its refusal; a templated path
+			// is checked when the step executes (its vars come from earlier steps).
+			if !strings.ContainsAny(step.Path, "{}") {
+				if err := checkDeny(svc, method, step.Path, step.Path); err != nil {
+					return nil, fmt.Errorf("step %s: %w", stepID, err)
+				}
+			}
+
+			_, _ = fmt.Fprintf(&b, "  step %s: %s %s%s\n", stepID, strings.ToUpper(method),
+				agentsafety.RedactSecretTokens(baseURL), agentsafety.RedactSecretTokens(step.Path))
+		}
 		if step.Endpoint != "" {
 			_, _ = fmt.Fprintf(&b, "    endpoint: %s\n", step.Endpoint)
 		}
