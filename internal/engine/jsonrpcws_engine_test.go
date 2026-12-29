@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/jedwards1230/anyctl/internal/command"
 	"github.com/jedwards1230/anyctl/internal/manifest"
+	"github.com/jedwards1230/anyctl/internal/transport"
 )
 
 // wsFrame is a JSON-RPC frame as seen by the test server — enough to inspect the
@@ -187,5 +189,152 @@ func TestExecuteJSONRPCWSNoAuthHonored(t *testing.T) {
 	}
 	if string(res.Body) != `"pong"` {
 		t.Fatalf("result = %s, want \"pong\"", res.Body)
+	}
+}
+
+// wsPipelineService is a jsonrpc-ws service with one steps: command, "overview".
+func wsPipelineService(url string, steps []manifest.Step, filter string) *manifest.Service {
+	return &manifest.Service{
+		Name:      "truenas",
+		BaseURL:   url,
+		Transport: "jsonrpc-ws",
+		EnvPrefix: "TRUENAS",
+		Timeout:   "5s",
+		Auth: manifest.Auth{
+			Strategy: "ws-login",
+			Method:   "auth.login_with_api_key",
+			Params:   []string{"{secret.api_key}"},
+		},
+		Secrets: map[string]manifest.Secret{"api_key": {Ref: "op://vault/truenas/api_key"}},
+		Commands: map[string]manifest.Command{
+			"overview": {Steps: steps, Output: manifest.Output{Filter: filter}},
+		},
+	}
+}
+
+// answerWS logs one connection in and answers its call from results, or with a
+// JSON-RPC error when results has no entry for the method. It returns the call.
+func answerWS(t *testing.T, conn *websocket.Conn, results map[string]any) wsFrame {
+	t.Helper()
+	auth := wsRead(t, conn)
+	var ap []string
+	if err := json.Unmarshal(auth.Params, &ap); err != nil || auth.Method != "auth.login_with_api_key" || len(ap) != 1 || ap[0] != "test-key" {
+		t.Errorf("login = %s %s, want auth.login_with_api_key [\"test-key\"]", auth.Method, auth.Params)
+	}
+	wsWrite(t, conn, map[string]any{"id": auth.ID, "result": true})
+	call := wsRead(t, conn)
+	if res, ok := results[call.Method]; ok {
+		wsWrite(t, conn, map[string]any{"id": call.ID, "result": res})
+	} else {
+		wsWrite(t, conn, map[string]any{"id": call.ID, "error": map[string]any{"code": -32601, "message": "no such method"}})
+	}
+	return call
+}
+
+// TestPipelineJSONRPCWS proves steps run over jsonrpc-ws: each logs in, a later
+// step's params see an earlier extract and a positional arg, a nested options
+// object passes through, and the final filter sees every extract.
+func TestPipelineJSONRPCWS(t *testing.T) {
+	calls := make(chan wsFrame, 2)
+	url := engineWSServer(t, func(conn *websocket.Conn) {
+		defer conn.Close(websocket.StatusNormalClosure, "") //nolint:errcheck
+		calls <- answerWS(t, conn, map[string]any{
+			"pool.query": []any{map[string]any{"name": "tank"}},
+			"disk.query": []any{map[string]any{"name": "sda"}, map[string]any{"name": "sdb"}},
+		})
+	})
+	svc := wsPipelineService(url, []manifest.Step{
+		{ID: "pools", Method: "pool.query", Extract: map[string]string{"pool": ".[0].name"}},
+		{ID: "disks", Method: "disk.query", Params: `[[["pool", "=", "{pool}"], ["type", "=", "{arg0}"]], {"extra": {"pools": true}}]`,
+			Extract: map[string]string{"disks": "map(.name)"}},
+	}, "{pool, disks}")
+
+	res, err := Execute(context.Background(), Request{
+		Service: svc, Command: command.FromManifest(svc)["overview"], Args: []string{"SSD"},
+		Runner: fakeOp, Getenv: func(string) string { return "" },
+	}, nil)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if got, want := string(res.Body), `{"disks":["sda","sdb"],"pool":"tank"}`; got != want {
+		t.Errorf("result = %s, want %s", got, want)
+	}
+	first, second := <-calls, <-calls
+	if first.Method != "pool.query" || string(first.Params) != "[]" {
+		t.Errorf("first call = %s %s, want pool.query []", first.Method, first.Params)
+	}
+	var params []any
+	if err := json.Unmarshal(second.Params, &params); err != nil {
+		t.Fatalf("second params %s: %v", second.Params, err)
+	}
+	got, _ := json.Marshal(params)
+	if want := `[[["pool","=","tank"],["type","=","SSD"]],{"extra":{"pools":true}}]`; string(got) != want {
+		t.Errorf("second params = %s, want %s", got, want)
+	}
+}
+
+// TestPipelineJSONRPCWSStepError proves a failed call stops the pipeline and names
+// its step, unless the step has an on_error fallback.
+func TestPipelineJSONRPCWSStepError(t *testing.T) {
+	serve := func(t *testing.T) string {
+		return engineWSServer(t, func(conn *websocket.Conn) {
+			defer conn.Close(websocket.StatusNormalClosure, "") //nolint:errcheck
+			answerWS(t, conn, map[string]any{"core.ping": "pong"})
+		})
+	}
+	bad := manifest.Step{ID: "bad", Method: "nope.query", Extract: map[string]string{"v": "."}}
+	run := func(t *testing.T, step manifest.Step) (*Result, error) {
+		svc := wsPipelineService(serve(t), []manifest.Step{step}, "{v}")
+		return Execute(context.Background(), Request{
+			Service: svc, Command: command.FromManifest(svc)["overview"],
+			Runner: fakeOp, Getenv: func(string) string { return "" },
+		}, nil)
+	}
+
+	t.Run("stops", func(t *testing.T) {
+		_, err := run(t, bad)
+		var rpcErr *transport.RPCError
+		if !errors.As(err, &rpcErr) || !strings.Contains(err.Error(), "step bad") {
+			t.Fatalf("error = %v, want an RPCError naming step bad", err)
+		}
+	})
+	t.Run("on_error", func(t *testing.T) {
+		step := bad
+		step.OnError = &manifest.Step{Method: "core.ping", Extract: map[string]string{"v": "."}}
+		res, err := run(t, step)
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if string(res.Body) != `{"v":"pong"}` {
+			t.Errorf("result = %s, want the fallback's value", res.Body)
+		}
+	})
+}
+
+// TestPipelineJSONRPCWSDryRun proves the preview names each method and its params,
+// connects to nothing and resolves no secret.
+func TestPipelineJSONRPCWSDryRun(t *testing.T) {
+	svc := wsPipelineService("ws://127.0.0.1:1/api", []manifest.Step{
+		{ID: "pools", Method: "pool.query"},
+		{ID: "login", Method: "x.query", Params: `["{secret.api_key}"]`},
+	}, "")
+	res, err := Execute(context.Background(), Request{
+		Service: svc, Command: command.FromManifest(svc)["overview"], Flags: Flags{DryRun: true},
+		Runner: func([]string) (string, error) {
+			t.Error("dry run resolved a secret")
+			return "", nil
+		},
+		Getenv: func(string) string { return "" },
+	}, nil)
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	for _, want := range []string{"step pools: WS ws://127.0.0.1:1/api call pool.query []", "call x.query"} {
+		if !strings.Contains(res.DryRunMsg, want) {
+			t.Errorf("preview lacks %q:\n%s", want, res.DryRunMsg)
+		}
+	}
+	if strings.Contains(res.DryRunMsg, "{secret.") || strings.Contains(res.DryRunMsg, "GET") {
+		t.Errorf("preview shows a secret token or an HTTP verb:\n%s", res.DryRunMsg)
 	}
 }

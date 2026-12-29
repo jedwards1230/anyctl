@@ -343,6 +343,7 @@ type Step struct {
 	Query         string            `yaml:"query"`
 	Headers       map[string]string `yaml:"headers"`
 	Body          string            `yaml:"body"`
+	Params        string            `yaml:"params"` // jsonrpc params (templated JSON array); jsonrpc-ws only
 	Decode        string            `yaml:"decode"`
 	Extract       map[string]string `yaml:"extract"`
 	CaptureHeader map[string]string `yaml:"capture_header"`

@@ -270,6 +270,9 @@ func TestValidateJSONRPCParams(t *testing.T) {
 		{"empty array", `[]`, false},
 		{"quoted template", `["{arg.0}"]`, false},
 		{"unquoted template", `[{arg.0}]`, false},
+		{"nested object", `[[], {"extra": {"pools": true}}]`, false},
+		{"filtered template beside a nested object", `["{arg0|query}", {"a": {"b": {}}}]`, false},
+		{"broken nested object", `[[], {"extra": {"pools": true}]`, true},
 		{"object not array", `{"a":1}`, true},
 		{"not an array", `{not an array}`, true},
 	}
@@ -284,6 +287,53 @@ func TestValidateJSONRPCParams(t *testing.T) {
 				if !errors.As(err, &cfgErr) {
 					t.Fatalf("want *ConfigError, got %T: %v", err, err)
 				}
+			}
+		})
+	}
+}
+
+// TestValidateStepTransport proves a step is checked for its service's transport:
+// jsonrpc-ws steps need a method and refuse the http-only fields, http steps refuse
+// params, and an on_error fallback is held to the same rules.
+func TestValidateStepTransport(t *testing.T) {
+	tests := []struct {
+		name      string
+		transport string
+		step      Step
+		wantErr   string // "" = valid
+	}{
+		{"ws method", "jsonrpc-ws", Step{Method: "pool.query"}, ""},
+		{"ws params", "jsonrpc-ws", Step{Method: "pool.query", Params: `[[], {"extra": {"a": 1}}]`}, ""},
+		{"ws no method", "jsonrpc-ws", Step{Params: `[]`}, "must set method"},
+		{"ws params not an array", "jsonrpc-ws", Step{Method: "pool.query", Params: `{"a": 1}`}, "JSON array"},
+		{"ws bad template filter", "jsonrpc-ws", Step{Method: "pool.query", Params: `["{arg0|nope}"]`}, "nope"},
+		{"ws path", "jsonrpc-ws", Step{Method: "pool.query", Path: "/x"}, "path is for http"},
+		{"ws query", "jsonrpc-ws", Step{Method: "pool.query", Query: "a=1"}, "query is for http"},
+		{"ws headers", "jsonrpc-ws", Step{Method: "pool.query", Headers: map[string]string{"A": "b"}}, "headers is for http"},
+		{"ws body", "jsonrpc-ws", Step{Method: "pool.query", Body: "{}"}, "body is for http"},
+		{"ws body_transform", "jsonrpc-ws", Step{Method: "pool.query", BodyTransform: "."}, "body_transform is for http"},
+		{"ws decode", "jsonrpc-ws", Step{Method: "pool.query", Decode: "xml"}, "decode is for http"},
+		{"ws capture_header", "jsonrpc-ws", Step{Method: "pool.query", CaptureHeader: map[string]string{"a": "B"}}, "capture_header is for http"},
+		{"ws bad on_error", "jsonrpc-ws", Step{Method: "pool.query", OnError: &Step{Path: "/x"}}, "on_error"},
+		{"http path", "http", Step{Path: "/x"}, ""},
+		{"http params", "http", Step{Path: "/x", Params: "[]"}, "params is for jsonrpc-ws"},
+		{"http no path", "http", Step{Method: "GET"}, "must set path"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Validate(&Service{
+				Name: "x", Transport: tc.transport,
+				Commands: map[string]Command{"go": {Steps: []Step{tc.step}}},
+			})
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("want valid, got %v", err)
+				}
+				return
+			}
+			var cfgErr *ConfigError
+			if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want a *ConfigError with %q", err, tc.wantErr)
 			}
 		})
 	}

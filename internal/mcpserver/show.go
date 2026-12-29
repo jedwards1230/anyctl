@@ -19,22 +19,10 @@ import (
 type showTools map[string]mcp.ToolHandler
 
 // onlyReads reports whether a command never changes anything. Write is no guide
-// for a pipeline: one without a command-level method counts as a read even when
-// its steps POST.
-func onlyReads(c *command.Command) bool {
-	if c.Write {
-		return false
-	}
-	for i := range c.Steps {
-		for s := &c.Steps[i]; s != nil; s = s.OnError {
-			switch strings.ToUpper(s.Method) {
-			case "", http.MethodGet, http.MethodHead:
-			default:
-				return false
-			}
-		}
-	}
-	return true
+// for an http pipeline: one without a command-level method counts as a read even
+// when its steps POST.
+func onlyReads(c *command.Command, transport string) bool {
+	return !c.Write && !command.StepsWrite(transport, c.Steps)
 }
 
 // registerShowTool adds <prefix>_show, the only tool that opens the result
