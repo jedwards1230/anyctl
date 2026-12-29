@@ -263,6 +263,16 @@ func TestSchemaAndValidateAgree(t *testing.T) {
 			wantValid: true,
 		},
 		{
+			name:      "http step with only a method (both reject)",
+			yaml:      "name: x\ncommands:\n  go:\n    steps:\n      - method: GET\n",
+			wantValid: false,
+		},
+		{
+			name:      "http on_error step with only a method (both reject)",
+			yaml:      "name: x\ntransport: http\ncommands:\n  go:\n    steps:\n      - path: /a\n        on_error:\n          method: GET\n",
+			wantValid: false,
+		},
+		{
 			name:      "step with nothing to call (both reject)",
 			yaml:      "name: x\ncommands:\n  go:\n    steps:\n      - id: a\n",
 			wantValid: false,

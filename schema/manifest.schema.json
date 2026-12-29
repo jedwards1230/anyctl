@@ -73,6 +73,18 @@
       "description": "Free-form consumer-defined metadata (owner, team, tags, …). Reserved escape hatch: keys here are NOT validated and NEVER affect execution, so a consumer can annotate a manifest without forking it or tripping additionalProperties. anyctl ignores this block entirely."
     }
   },
+  "if": {
+    "not": { "required": ["transport"], "properties": { "transport": { "const": "jsonrpc-ws" } } }
+  },
+  "then": {
+    "properties": {
+      "commands": {
+        "additionalProperties": {
+          "properties": { "steps": { "items": { "$ref": "#/definitions/httpStep" } } }
+        }
+      }
+    }
+  },
   "definitions": {
     "endpoint": {
       "type": "object",
@@ -469,6 +481,14 @@
         { "required": ["path"] },
         { "required": ["endpoint"] },
         { "required": ["method"] }
+      ]
+    },
+    "httpStep": {
+      "description": "What an http service requires of a step on top of the step definition: a path or a named endpoint. Only a jsonrpc-ws step can do with a method alone.",
+      "properties": { "on_error": { "$ref": "#/definitions/httpStep" } },
+      "anyOf": [
+        { "required": ["path"] },
+        { "required": ["endpoint"] }
       ]
     }
   }

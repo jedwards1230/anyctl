@@ -78,12 +78,12 @@ func SortedIDs(cmds map[string]*Command) []string {
 	return ids
 }
 
-// isWriteCommand classifies a manifest command. Its method decides, except on a
-// jsonrpc-ws pipeline that sets none: an empty method says nothing there, while
-// every step must name one, so the pipeline writes if any of its steps does.
+// isWriteCommand classifies a manifest command. A jsonrpc-ws pipeline writes if
+// any of its steps does, since the steps are what runs; a method of its own can
+// only mark it as a write, never hide one.
 func isWriteCommand(transport string, c manifest.Command) bool {
-	if transport == "jsonrpc-ws" && c.Method == "" && len(c.Steps) > 0 {
-		return StepsWrite(transport, c.Steps)
+	if transport == "jsonrpc-ws" && len(c.Steps) > 0 {
+		return StepsWrite(transport, c.Steps) || (c.Method != "" && isWrite(transport, c.Method))
 	}
 	return isWrite(transport, c.Method)
 }
