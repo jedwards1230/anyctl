@@ -256,6 +256,17 @@ func TestSchemaAndValidateAgree(t *testing.T) {
 				"secrets:\n  api_key:\n    env: Y_API_KEY\ncommands:\n  list:\n    method: GET\n    path: /list\n",
 			wantValid: true,
 		},
+		{
+			name: "jsonrpc-ws pipeline (both accept)",
+			yaml: "name: x\ntransport: jsonrpc-ws\ncommands:\n  overview:\n    steps:\n      - method: system.info\n" +
+				"      - method: disk.query\n        params: '[[], {\"extra\": {\"pools\": true}}]'\n",
+			wantValid: true,
+		},
+		{
+			name:      "step with nothing to call (both reject)",
+			yaml:      "name: x\ncommands:\n  go:\n    steps:\n      - id: a\n",
+			wantValid: false,
+		},
 		// deny: rules. The schema's path/method patterns and minItems must
 		// agree with pathdeny.Compile/CompileMethods on these shapes.
 		{

@@ -467,7 +467,8 @@
       },
       "anyOf": [
         { "required": ["path"] },
-        { "required": ["endpoint"] }
+        { "required": ["endpoint"] },
+        { "required": ["method"] }
       ]
     }
   }
